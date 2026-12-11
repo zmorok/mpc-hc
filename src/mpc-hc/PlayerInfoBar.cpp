@@ -127,6 +127,10 @@ bool CPlayerInfoBar::RemoveLine(CString label)
 
 void CPlayerInfoBar::RemoveAllLines()
 {
+    CToolTipCtrl& tip = AppIsThemeLoaded() ? themedToolTip : m_tooltip;
+    for (size_t i = 0; i < m_info.GetCount(); i++) {
+        tip.DelTool(m_info[i]);
+    }
     m_label.RemoveAll();
     m_info.RemoveAll();
 
@@ -242,6 +246,7 @@ BEGIN_MESSAGE_MAP(CPlayerInfoBar, CDialogBar)
     ON_MPCTHEMECHANGED()
     ON_WM_ERASEBKGND()
     ON_WM_SIZE()
+    ON_WM_WINDOWPOSCHANGED()
     ON_WM_LBUTTONDOWN()
 END_MESSAGE_MAP()
 
@@ -308,6 +313,16 @@ void CPlayerInfoBar::OnSize(UINT nType, int cx, int cy)
     Relayout();
 
     Invalidate();
+}
+
+void CPlayerInfoBar::OnWindowPosChanged(WINDOWPOS* lpwndpos)
+{
+    CDialogBar::OnWindowPosChanged(lpwndpos);
+
+    // posted, since the bar is shown from inside RecalcLayout, which ignores a nested call
+    if (lpwndpos->flags & SWP_SHOWWINDOW) {
+        m_pMainFrame->PostMessage(WM_INFOBAR_SHOWN, 0, reinterpret_cast<LPARAM>(this));
+    }
 }
 
 void CPlayerInfoBar::OnLButtonDown(UINT nFlags, CPoint point)

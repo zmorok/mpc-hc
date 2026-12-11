@@ -56,7 +56,7 @@ bool CSnapshot::GetDIB(BYTE** ppData, long& size, bool fSilent)
     if (!ppData) {
         return false;
     }
-    if (m_frame.GetLoadState() != MLS::LOADED || m_frame.m_fAudioOnly) {
+    if (m_frame.GetLoadState() != MLS::LOADED || m_frame.IsAudioOnly()) {
         return false;
     }
     OAFilterState fs = m_frame.GetMediaState();
@@ -67,7 +67,7 @@ bool CSnapshot::GetDIB(BYTE** ppData, long& size, bool fSilent)
     *ppData = nullptr;
     size = 0;
 
-    if (fs == State_Running && !m_frame.m_pCAP) {
+    if (fs == State_Running && !m_frame.Graph().m_pCAP) {
         m_frame.MediaControlPause(true); // wait for completion
     }
 
@@ -75,8 +75,8 @@ bool CSnapshot::GetDIB(BYTE** ppData, long& size, bool fSilent)
     CString errmsg;
 
     do {
-        if (m_frame.m_pCAP) {
-            hr = m_frame.m_pCAP->GetDIB(nullptr, (DWORD*)&size);
+        if (m_frame.Graph().m_pCAP) {
+            hr = m_frame.Graph().m_pCAP->GetDIB(nullptr, (DWORD*)&size);
             if (FAILED(hr)) {
                 errmsg.Format(IDS_GETDIB_FAILED, hr);
                 break;
@@ -87,18 +87,18 @@ bool CSnapshot::GetDIB(BYTE** ppData, long& size, bool fSilent)
                 return false;
             }
 
-            hr = m_frame.m_pCAP->GetDIB(*ppData, (DWORD*)&size);
+            hr = m_frame.Graph().m_pCAP->GetDIB(*ppData, (DWORD*)&size);
             if (FAILED(hr)) {
                 errmsg.Format(IDS_GETDIB_FAILED, hr);
                 break;
             }
-        } else if (m_frame.m_pMFVDC) {
+        } else if (m_frame.Graph().m_pMFVDC) {
             // Capture with EVR
             BITMAPINFOHEADER bih = {sizeof(BITMAPINFOHEADER)};
             BYTE* pDib;
             DWORD dwSize;
             REFERENCE_TIME rtImage = 0;
-            hr = m_frame.m_pMFVDC->GetCurrentImage(&bih, &pDib, &dwSize, &rtImage);
+            hr = m_frame.Graph().m_pMFVDC->GetCurrentImage(&bih, &pDib, &dwSize, &rtImage);
             if (FAILED(hr) || dwSize == 0) {
                 errmsg.Format(IDS_GETCURRENTIMAGE_FAILED, hr);
                 break;
@@ -113,7 +113,7 @@ bool CSnapshot::GetDIB(BYTE** ppData, long& size, bool fSilent)
             memcpy_s(*ppData + sizeof(BITMAPINFOHEADER), size - sizeof(BITMAPINFOHEADER), pDib, dwSize);
             CoTaskMemFree(pDib);
         } else {
-            hr = m_frame.m_pBV->GetCurrentImage(&size, nullptr);
+            hr = m_frame.Graph().m_pBV->GetCurrentImage(&size, nullptr);
             if (FAILED(hr) || size == 0) {
                 errmsg.Format(IDS_GETCURRENTIMAGE_FAILED, hr);
                 break;
@@ -124,7 +124,7 @@ bool CSnapshot::GetDIB(BYTE** ppData, long& size, bool fSilent)
                 return false;
             }
 
-            hr = m_frame.m_pBV->GetCurrentImage(&size, (long*)*ppData);
+            hr = m_frame.Graph().m_pBV->GetCurrentImage(&size, (long*)*ppData);
             if (FAILED(hr)) {
                 errmsg.Format(IDS_GETCURRENTIMAGE_FAILED, hr);
                 break;
@@ -286,7 +286,7 @@ void CSnapshot::SaveDIB(LPCTSTR fn, BYTE* pData, long size)
 
     path.m_strPath.Replace(_T("\\\\"), _T("\\"));
 
-    m_frame.SendStatusMessage(m_frame.m_wndStatusBar.PreparePathStatusMessage(path), 3000);
+    m_frame.SendStatusMessage(m_frame.StatusBar().PreparePathStatusMessage(path), 3000);
 }
 
 #if MPC_SMTC_VIDEO_THUMBNAIL
@@ -414,9 +414,9 @@ HRESULT CSnapshot::GetDisplayedImage(std::vector<BYTE>& dib, CString& errmsg) {
     errmsg.Empty();
     HRESULT hr;
 
-	if (m_frame.m_pCAP) {
+	if (m_frame.Graph().m_pCAP) {
 		LPVOID dibImage = nullptr;
-		hr = m_frame.m_pCAP->GetDisplayedImage(&dibImage);
+		hr = m_frame.Graph().m_pCAP->GetDisplayedImage(&dibImage);
 
 		if (S_OK == hr && dibImage) {
 			const BITMAPINFOHEADER* bih = (BITMAPINFOHEADER*)dibImage;
@@ -427,10 +427,10 @@ HRESULT CSnapshot::GetDisplayedImage(std::vector<BYTE>& dib, CString& errmsg) {
 			hr = E_FAIL;
 		}
 	}
-	else if (m_frame.m_pMFVDC) {
-        hr = GetVideoDisplayControlFrame(m_frame.m_pMFVDC, dib);
-    } else if (m_frame.m_pMVRFG) {
-        hr = GetMadVRFrameGrabberFrame(m_frame.m_pMVRFG, dib, true);
+	else if (m_frame.Graph().m_pMFVDC) {
+        hr = GetVideoDisplayControlFrame(m_frame.Graph().m_pMFVDC, dib);
+    } else if (m_frame.Graph().m_pMVRFG) {
+        hr = GetMadVRFrameGrabberFrame(m_frame.Graph().m_pMVRFG, dib, true);
     } else {
         hr = E_NOINTERFACE;
     }
@@ -447,30 +447,30 @@ HRESULT CSnapshot::GetCurrentFrame(std::vector<BYTE>& dib, CString& errmsg) {
     errmsg.Empty();
 
     OAFilterState fs = m_frame.GetMediaState();
-    if (m_frame.m_eMediaLoadState != MLS::LOADED || m_frame.m_fAudioOnly || (fs != State_Paused && fs != State_Running)) {
+    if (m_frame.GetLoadState() != MLS::LOADED || m_frame.IsAudioOnly() || (fs != State_Paused && fs != State_Running)) {
         return E_ABORT;
     }
 
-    if (fs == State_Running && !m_frame.m_pCAP) {
+    if (fs == State_Running && !m_frame.Graph().m_pCAP) {
         m_frame.MediaControlPause(true); //wait for completion
     }
 
-    if (m_frame.m_pCAP) {
+    if (m_frame.Graph().m_pCAP) {
         DWORD size;
-        hr = m_frame.m_pCAP->GetDIB(nullptr, &size);
+        hr = m_frame.Graph().m_pCAP->GetDIB(nullptr, &size);
 
         if (S_OK == hr) {
             dib.resize(size);
-            hr = m_frame.m_pCAP->GetDIB(dib.data(), &size);
+            hr = m_frame.Graph().m_pCAP->GetDIB(dib.data(), &size);
         }
 
         if (FAILED(hr)) {
             errmsg.Format(L"ISubPicAllocatorPresenter3::GetDIB() failed, 0x%08x", hr);
         }
-    } else if (m_frame.m_pBV) {
-        hr = GetBasicVideoFrame(m_frame.m_pBV, dib);
+    } else if (m_frame.Graph().m_pBV) {
+        hr = GetBasicVideoFrame(m_frame.Graph().m_pBV, dib);
 
-        if (hr == E_NOINTERFACE && m_frame.m_pMFVDC) {
+        if (hr == E_NOINTERFACE && m_frame.Graph().m_pMFVDC) {
             // hmm, EVR is not able to give the original frame, giving the displayed image
             hr = GetDisplayedImage(dib, errmsg);
         } else if (FAILED(hr)) {
@@ -492,8 +492,8 @@ HRESULT CSnapshot::GetOriginalFrame(std::vector<BYTE>& dib, CString& errmsg) {
     HRESULT hr = S_OK;
     errmsg.Empty();
 
-    if (m_frame.m_pMVRFG) {
-        hr = GetMadVRFrameGrabberFrame(m_frame.m_pMVRFG, dib, false);
+    if (m_frame.Graph().m_pMVRFG) {
+        hr = GetMadVRFrameGrabberFrame(m_frame.Graph().m_pMVRFG, dib, false);
         if (FAILED(hr)) {
             errmsg.Format(L"IMadVRFrameGrabber::GrabFrame() failed, 0x%08x", hr);
         }
@@ -505,20 +505,20 @@ HRESULT CSnapshot::GetOriginalFrame(std::vector<BYTE>& dib, CString& errmsg) {
 }
 
 HRESULT CSnapshot::RenderCurrentSubtitles(BYTE* pData) {
-    ASSERT(m_frame.m_pCAP && AfxGetAppSettings().bSnapShotSubtitles && !m_frame.m_pMVRFG && AfxGetAppSettings().fEnableSubtitles && AfxGetAppSettings().IsISRAutoLoadEnabled());
+    ASSERT(m_frame.Graph().m_pCAP && AfxGetAppSettings().bSnapShotSubtitles && !m_frame.Graph().m_pMVRFG && AfxGetAppSettings().fEnableSubtitles && AfxGetAppSettings().IsISRAutoLoadEnabled());
     CheckPointer(pData, E_FAIL);
     HRESULT hr = S_FALSE;
 
-    if (CComQIPtr<ISubPicProvider> pSubPicProvider = m_frame.m_pCurrentSubInput.pSubStream) {
+    if (CComQIPtr<ISubPicProvider> pSubPicProvider = m_frame.m_subs.m_pCurrentSubInput.pSubStream) {
         const PBITMAPINFOHEADER bih = (PBITMAPINFOHEADER)pData;
         const int width = bih->biWidth;
         const int height = abs(bih->biHeight);
         const bool topdown = bih->biHeight < 0;
 
         REFERENCE_TIME rtNow = 0;
-        m_frame.m_pMS->GetCurrentPosition(&rtNow);
+        m_frame.Graph().m_pMS->GetCurrentPosition(&rtNow);
 
-        int delay = m_frame.m_pCAP->GetSubtitleDelay();
+        int delay = m_frame.Graph().m_pCAP->GetSubtitleDelay();
         if (delay != 0) {
             if (delay > 0 && delay * 10000LL > rtNow) {
                 return S_FALSE;
@@ -556,7 +556,7 @@ HRESULT CSnapshot::RenderCurrentSubtitles(BYTE* pData) {
         memSubPic.ClearDirtyRect();
 
         RECT bbox = {};
-        hr = pSubPicProvider->Render(spdRender, rtNow, m_frame.m_pCAP->GetFPS(), bbox);
+        hr = pSubPicProvider->Render(spdRender, rtNow, m_frame.Graph().m_pCAP->GetFPS(), bbox);
         if (needsResize) {
             memSubPic.UnlockARGB();
         }
@@ -593,7 +593,7 @@ HRESULT CSnapshot::CaptureImage(std::vector<BYTE>& dib, CString& errmsg, bool di
     if (hr == S_OK && dib.size() < sizeof(BITMAPINFOHEADER)) {
         return E_FAIL;
     }
-    if (hr == S_OK && !capturedDisplayed && includeSubtitles && m_frame.m_pCAP) {
+    if (hr == S_OK && !capturedDisplayed && includeSubtitles && m_frame.Graph().m_pCAP) {
         RenderCurrentSubtitles(dib.data());
     }
     return hr;
@@ -602,7 +602,7 @@ HRESULT CSnapshot::CaptureImage(std::vector<BYTE>& dib, CString& errmsg, bool di
 void CSnapshot::SaveImage(LPCWSTR fn, bool displayed, bool includeSubtitles) {
     std::vector<BYTE> dib;
     CString errmsg;
-    if (CaptureImage(dib, errmsg, displayed, includeSubtitles) == S_OK) {
+    if (CaptureImage(dib, errmsg, displayed, includeSubtitles) == S_OK && !dib.empty()) {
         SaveDIB(fn, dib.data(), (long)dib.size());
         m_frame.m_OSD.DisplayMessage(OSD_TOPLEFT, ResStr(IDS_OSD_IMAGE_SAVED), 3000);
     } else {
@@ -612,7 +612,7 @@ void CSnapshot::SaveImage(LPCWSTR fn, bool displayed, bool includeSubtitles) {
 
 bool CSnapshot::SaveThumbnails(LPCTSTR fn)
 {
-    if (!m_frame.m_pMC || !m_frame.m_pMS || m_frame.GetPlaybackMode() != PM_FILE /*&& m_frame.GetPlaybackMode() != PM_DVD*/) {
+    if (!m_frame.Graph().m_pMC || !m_frame.Graph().m_pMS || m_frame.GetPlaybackMode() != PM_FILE /*&& m_frame.GetPlaybackMode() != PM_DVD*/) {
         return false;
     }
 
@@ -632,15 +632,15 @@ bool CSnapshot::SaveThumbnails(LPCTSTR fn)
 
     CSize szVideoARCorrected, szVideo, szAR;
 
-    if (m_frame.m_pCAP) {
-        szVideo = m_frame.m_pCAP->GetVideoSize(false);
-        szAR = m_frame.m_pCAP->GetVideoSize(true);
-    } else if (m_frame.m_pMFVDC) {
-        VERIFY(SUCCEEDED(m_frame.m_pMFVDC->GetNativeVideoSize(&szVideo, &szAR)));
+    if (m_frame.Graph().m_pCAP) {
+        szVideo = m_frame.Graph().m_pCAP->GetVideoSize(false);
+        szAR = m_frame.Graph().m_pCAP->GetVideoSize(true);
+    } else if (m_frame.Graph().m_pMFVDC) {
+        VERIFY(SUCCEEDED(m_frame.Graph().m_pMFVDC->GetNativeVideoSize(&szVideo, &szAR)));
     } else {
-        VERIFY(SUCCEEDED(m_frame.m_pBV->GetVideoSize(&szVideo.cx, &szVideo.cy)));
+        VERIFY(SUCCEEDED(m_frame.Graph().m_pBV->GetVideoSize(&szVideo.cx, &szVideo.cy)));
 
-        CComQIPtr<IBasicVideo2> pBV2 = m_frame.m_pBV;
+        CComQIPtr<IBasicVideo2> pBV2 = m_frame.Graph().m_pBV;
         long lARx = 0, lARy = 0;
         if (pBV2 && SUCCEEDED(pBV2->GetPreferredAspectRatio(&lARx, &lARy)) && lARx > 0 && lARy > 0) {
             szAR.SetSize(lARx, lARy);
@@ -654,7 +654,7 @@ bool CSnapshot::SaveThumbnails(LPCTSTR fn)
 
     // with the overlay mixer IBasicVideo2 won't tell the new AR when changed dynamically
     DVD_VideoAttributes VATR;
-    if (m_frame.GetPlaybackMode() == PM_DVD && SUCCEEDED(m_frame.m_pDVDI->GetCurrentVideoAttributes(&VATR))) {
+    if (m_frame.GetPlaybackMode() == PM_DVD && SUCCEEDED(m_frame.Graph().m_pDVDI->GetCurrentVideoAttributes(&VATR))) {
         szAR.SetSize(VATR.ulAspectX, VATR.ulAspectY);
     }
 
@@ -683,13 +683,13 @@ bool CSnapshot::SaveThumbnails(LPCTSTR fn)
 
     int dibsize = sizeof(BITMAPINFOHEADER) + (int)llImageSize;
 
-    CAutoVectorPtr<BYTE> dib;
-    if (!dib.Allocate(dibsize)) {
+    std::unique_ptr<BYTE[]> dib(new(std::nothrow) BYTE[dibsize]);
+    if (!dib) {
         AfxMessageBox(IDS_OUT_OF_MEMORY, MB_ICONWARNING | MB_OK, 0);
         return false;
     }
 
-    BITMAPINFOHEADER* bih = (BITMAPINFOHEADER*)(BYTE*)dib;
+    BITMAPINFOHEADER* bih = (BITMAPINFOHEADER*)dib.get();
     ZeroMemory(bih, sizeof(BITMAPINFOHEADER));
     bih->biSize = sizeof(BITMAPINFOHEADER);
     bih->biWidth = width;
@@ -740,9 +740,9 @@ bool CSnapshot::SaveThumbnails(LPCTSTR fn)
         return false;
     }
 
-    m_frame.m_nVolumeBeforeFrameStepping = m_frame.m_wndToolBar.Volume;
-    if (m_frame.m_pBA) {
-        m_frame.m_pBA->put_Volume(-10000);
+    m_frame.SetVolumeBeforeFrameStepping(m_frame.ToolBar().Volume);
+    if (m_frame.Graph().m_pBA) {
+        m_frame.Graph().m_pBA->put_Volume(-10000);
     }
 
     // Draw the thumbnails
@@ -760,10 +760,10 @@ bool CSnapshot::SaveThumbnails(LPCTSTR fn)
         m_frame.DoSeekTo(rt, false);
         m_frame.UpdateWindow();
 
-        HRESULT hr = m_frame.m_pFS ? m_frame.m_pFS->Step(1, nullptr) : E_FAIL;
+        HRESULT hr = m_frame.Graph().m_pFS ? m_frame.Graph().m_pFS->Step(1, nullptr) : E_FAIL;
         if (FAILED(hr)) {
-            if (m_frame.m_pBA) {
-                m_frame.m_pBA->put_Volume(m_frame.m_nVolumeBeforeFrameStepping);
+            if (m_frame.Graph().m_pBA) {
+                m_frame.Graph().m_pBA->put_Volume(m_frame.GetVolumeBeforeFrameStepping());
             }
             AfxMessageBox(IDS_FRAME_STEP_ERROR_RENDERER, MB_ICONEXCLAMATION | MB_OK, 0);
             return false;
@@ -771,14 +771,14 @@ bool CSnapshot::SaveThumbnails(LPCTSTR fn)
 
         bool abortloop = false;
         HANDLE hGraphEvent = nullptr;
-        m_frame.m_pME->GetEventHandle((OAEVENT*)&hGraphEvent);
+        m_frame.Graph().m_pME->GetEventHandle((OAEVENT*)&hGraphEvent);
         while (hGraphEvent) {
             DWORD res = WaitForSingleObject(hGraphEvent, 5000);
             if (res == WAIT_OBJECT_0) {
                 LONG evCode = 0;
                 LONG_PTR evParam1, evParam2;
-                while (m_frame.m_pME && SUCCEEDED(m_frame.m_pME->GetEvent(&evCode, &evParam1, &evParam2, 0))) {
-                    m_frame.m_pME->FreeEventParams(evCode, evParam1, evParam2);
+                while (m_frame.Graph().m_pME && SUCCEEDED(m_frame.Graph().m_pME->GetEvent(&evCode, &evParam1, &evParam2, 0))) {
+                    m_frame.Graph().m_pME->FreeEventParams(evCode, evParam1, evParam2);
                     if (EC_STEP_COMPLETE == evCode) {
                         hGraphEvent = nullptr;
                     }
@@ -788,7 +788,7 @@ bool CSnapshot::SaveThumbnails(LPCTSTR fn)
                 if (res == WAIT_TIMEOUT) {
                     // Likely a seek failure has occurred. For example due to an incomplete file.
                     REFERENCE_TIME rtCur = 0;
-                    m_frame.m_pMS->GetCurrentPosition(&rtCur);
+                    m_frame.Graph().m_pMS->GetCurrentPosition(&rtCur);
                     if (rtCur >= rtDur) {
                         abortloop = true;
                     }
@@ -833,8 +833,8 @@ bool CSnapshot::SaveThumbnails(LPCTSTR fn)
         BYTE* pData = nullptr;
         long size = 0;
         if (!GetDIB(&pData, size)) {
-            if (m_frame.m_pBA) {
-                m_frame.m_pBA->put_Volume(m_frame.m_nVolumeBeforeFrameStepping);
+            if (m_frame.Graph().m_pBA) {
+                m_frame.Graph().m_pBA->put_Volume(m_frame.GetVolumeBeforeFrameStepping());
             }
             return false;
         }
@@ -846,8 +846,8 @@ bool CSnapshot::SaveThumbnails(LPCTSTR fn)
             strTemp.Format(IDS_THUMBNAILS_INVALID_FORMAT, bi->bmiHeader.biBitCount);
             AfxMessageBox(strTemp);
             delete [] pData;
-            if (m_frame.m_pBA) {
-                m_frame.m_pBA->put_Volume(m_frame.m_nVolumeBeforeFrameStepping);
+            if (m_frame.Graph().m_pBA) {
+                m_frame.Graph().m_pBA->put_Volume(m_frame.GetVolumeBeforeFrameStepping());
             }
             return false;
         }
@@ -907,14 +907,14 @@ bool CSnapshot::SaveThumbnails(LPCTSTR fn)
 
         CString title;
         CPlaylistItem pli = CPlaylistItem(true);
-        if (m_frame.m_wndPlaylistBar.GetCur(pli, true) && pli.m_bYoutubeDL && pli.m_label && !pli.m_label.IsEmpty()) {
+        if (m_frame.PlaylistBar().GetCur(pli, true) && pli.m_bYoutubeDL && pli.m_label && !pli.m_label.IsEmpty()) {
             title = pli.m_label;
         } else {
             title = m_frame.GetFileName();
         }
 
         CStringW fs;
-        CString curfile = m_frame.m_wndPlaylistBar.GetCurFileName();
+        CString curfile = m_frame.PlaylistBar().GetCurFileName();
         if (!PathUtils::IsURL(curfile)) {
             ExtendMaxPathLengthIfNeeded(curfile, true);
             WIN32_FIND_DATA wfd;
@@ -947,10 +947,10 @@ bool CSnapshot::SaveThumbnails(LPCTSTR fn)
         rts.Render(spd, 0, 25, bbox);
     }
 
-    SaveDIB(fn, (BYTE*)dib, dibsize);
+    SaveDIB(fn, dib.get(), dibsize);
 
-    if (m_frame.m_pBA) {
-        m_frame.m_pBA->put_Volume(m_frame.m_nVolumeBeforeFrameStepping);
+    if (m_frame.Graph().m_pBA) {
+        m_frame.Graph().m_pBA->put_Volume(m_frame.GetVolumeBeforeFrameStepping());
     }
 
     if (bWasStopped) {
@@ -973,11 +973,11 @@ CString CSnapshot::MakeSnapshotFileName(BOOL thumbnails)
     ASSERT(!thumbnails || m_frame.GetPlaybackMode() == PM_FILE);
 
     auto videoFn = m_frame.GetFileName();
-    auto fullName = m_frame.m_wndPlaylistBar.GetCurFileName(true);
+    auto fullName = m_frame.PlaylistBar().GetCurFileName(true);
     bool needsExtensionRemoval = !s.bSnapShotKeepVideoExtension;
     if (m_frame.IsPlaylistFile(videoFn)) {
         CPlaylistItem pli = CPlaylistItem(true);
-        if (m_frame.m_wndPlaylistBar.GetCur(pli, true)) {
+        if (m_frame.PlaylistBar().GetCur(pli, true)) {
             videoFn = pli.m_label;
             needsExtensionRemoval = false;
         }
@@ -999,7 +999,7 @@ CString CSnapshot::MakeSnapshotFileName(BOOL thumbnails)
 
     bool saveImagePosition, saveImageCurrentTime;
 
-    if (m_frame.m_wndSeekBar.HasDuration()) {
+    if (m_frame.SeekBar().HasDuration()) {
         saveImagePosition = s.bSaveImagePosition;
         saveImageCurrentTime = s.bSaveImageCurrentTime;
     } else {
@@ -1024,7 +1024,7 @@ CString CSnapshot::MakeSnapshotFileName(BOOL thumbnails)
             prefix = _T("dvd_snapshot");
         }
     } else if (m_frame.GetPlaybackMode() == PM_DIGITAL_CAPTURE) {
-        prefix.Format(_T("%s_snapshot"), m_frame.m_pDVBState->sChannelName.GetString());
+        prefix.Format(_T("%s_snapshot"), m_frame.m_capture.m_pDVBState->sChannelName.GetString());
     } else {
         prefix = _T("snapshot");
     }
@@ -1043,7 +1043,7 @@ BOOL CSnapshot::IsRendererCompatibleWithSaveImage()
     BOOL result = TRUE;
     const CAppSettings& s = AfxGetAppSettings();
 
-    if (m_frame.m_fShockwaveGraph) {
+    if (m_frame.IsShockwaveGraph()) {
         AfxMessageBox(IDS_SCREENSHOT_ERROR_SHOCKWAVE, MB_ICONEXCLAMATION | MB_OK, 0);
         result = FALSE;
     } else if (s.iDSVideoRendererType == VIDRNDT_DS_OVERLAYMIXER) {
@@ -1059,8 +1059,8 @@ CString CSnapshot::GetVidPos() const
     CString posstr = _T("");
     if ((m_frame.GetPlaybackMode() == PM_FILE) || (m_frame.GetPlaybackMode() == PM_DVD)) {
         __int64 start, stop, pos;
-        m_frame.m_wndSeekBar.GetRange(start, stop);
-        pos = m_frame.m_wndSeekBar.GetPos();
+        m_frame.SeekBar().GetRange(start, stop);
+        pos = m_frame.SeekBar().GetPos();
 
         DVD_HMSF_TIMECODE tcNow = RT2HMSF(pos);
         DVD_HMSF_TIMECODE tcDur = RT2HMSF(stop);
@@ -1082,7 +1082,7 @@ void CSnapshot::OnFileCopyImage()
     }
 
     const CAppSettings& s = AfxGetAppSettings();
-    const bool includeSubtitles = s.bSnapShotSubtitles && !m_frame.m_pMVRFG && s.fEnableSubtitles && s.IsISRAutoLoadEnabled();
+    const bool includeSubtitles = s.bSnapShotSubtitles && !m_frame.Graph().m_pMVRFG && s.fEnableSubtitles && s.IsISRAutoLoadEnabled();
     std::vector<BYTE> dib;
     CString errmsg;
     const HRESULT hr = CaptureImage(dib, errmsg, false, includeSubtitles);
@@ -1114,7 +1114,7 @@ void CSnapshot::OnFileSaveImage()
         psrc = CLongPath(MakeSnapshotFileName(FALSE));        
     }
 
-    bool subtitleOptionSupported = !m_frame.m_pMVRFG && s.fEnableSubtitles && s.IsISRAutoLoadEnabled();
+    bool subtitleOptionSupported = !m_frame.Graph().m_pMVRFG && s.fEnableSubtitles && s.IsISRAutoLoadEnabled();
 
     CSaveImageDialog fd(s.nJpegQuality, s.strSnapshotExt, (LPCTSTR)psrc,
                         _T("BMP - Windows Bitmap (*.bmp)|*.bmp|JPG - JPEG Image (*.jpg)|*.jpg|PNG - Portable Network Graphics (*.png)|*.png||"), m_frame.GetModalParent(), subtitleOptionSupported);
@@ -1178,7 +1178,7 @@ void CSnapshot::OnFileSaveImageAuto()
         return;
     }
 
-    bool includeSubtitles = s.bSnapShotSubtitles && !m_frame.m_pMVRFG && s.fEnableSubtitles && s.IsISRAutoLoadEnabled();
+    bool includeSubtitles = s.bSnapShotSubtitles && !m_frame.Graph().m_pMVRFG && s.fEnableSubtitles && s.IsISRAutoLoadEnabled();
 
     CString fn;
     fn.Format(_T("%s\\%s"), s.strSnapshotPath.GetString(), MakeSnapshotFileName(FALSE).GetString());
@@ -1188,7 +1188,7 @@ void CSnapshot::OnFileSaveImageAuto()
 void CSnapshot::OnUpdateFileSaveImage(CCmdUI* pCmdUI)
 {
     OAFilterState fs = m_frame.GetMediaState();
-    pCmdUI->Enable(m_frame.GetLoadState() == MLS::LOADED && !m_frame.m_fAudioOnly && (fs == State_Paused || fs == State_Running));
+    pCmdUI->Enable(m_frame.GetLoadState() == MLS::LOADED && !m_frame.IsAudioOnly() && (fs == State_Paused || fs == State_Running));
 }
 
 void CSnapshot::OnCmdLineSaveThumbnails()
@@ -1201,12 +1201,12 @@ void CSnapshot::OnCmdLineSaveThumbnails()
     }
 
     CPlaylistItem pli = CPlaylistItem(true);
-    if (!m_frame.m_wndPlaylistBar.GetCur(pli, true)) {
+    if (!m_frame.PlaylistBar().GetCur(pli, true)) {
         AfxGetMyApp()->ReportCmdLineError(_T("no file to take thumbnails of"));
         return;
     }
 
-    CLongPath psrc(m_frame.m_wndPlaylistBar.GetCurFileName(true));
+    CLongPath psrc(m_frame.PlaylistBar().GetCurFileName(true));
     psrc.RemoveFileSpec();
     psrc.Combine(psrc, MakeSnapshotFileName(TRUE));
 
@@ -1295,5 +1295,5 @@ void CSnapshot::OnUpdateFileSaveThumbnails(CCmdUI* pCmdUI)
 {
     OAFilterState fs = m_frame.GetMediaState();
     UNREFERENCED_PARAMETER(fs);
-    pCmdUI->Enable(m_frame.GetLoadState() == MLS::LOADED && !m_frame.m_fAudioOnly && (m_frame.GetPlaybackMode() == PM_FILE /*|| m_frame.GetPlaybackMode() == PM_DVD*/));
+    pCmdUI->Enable(m_frame.GetLoadState() == MLS::LOADED && !m_frame.IsAudioOnly() && (m_frame.GetPlaybackMode() == PM_FILE /*|| m_frame.GetPlaybackMode() == PM_DVD*/));
 }

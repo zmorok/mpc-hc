@@ -269,6 +269,7 @@ if not exist "$(OutDir)LAVFilters" if exist "$(SolutionDir)bin\mpc-hc_x86\LAVFil
     <ClCompile Include="PlayerSubresyncBar.cpp" />
     <ClCompile Include="PlayerToolBar.cpp" />
     <ClCompile Include="Playlist.cpp" />
+    <ClCompile Include="PanNScan.cpp" />
     <ClCompile Include="PnSPresetsDlg.cpp" />
     <ClCompile Include="PPageAccelTbl.cpp" />
     <ClCompile Include="Profile.cpp" />
@@ -313,6 +314,15 @@ if not exist "$(OutDir)LAVFilters" if exist "$(SolutionDir)bin\mpc-hc_x86\LAVFil
     <ClCompile Include="SaveTextFileDialog.cpp" />
     <ClCompile Include="SaveThumbnailsDialog.cpp" />
     <ClCompile Include="Snapshot.cpp" />
+    <ClCompile Include="CaptureController.cpp" />
+    <ClCompile Include="DiscController.cpp" />
+    <ClCompile Include="FavoritesRecent.cpp" />
+    <ClCompile Include="VideoGeometry.cpp" />
+    <ClCompile Include="ApiBridge.cpp" />
+    <ClCompile Include="SubtitleController.cpp" />
+    <ClCompile Include="ShaderController.cpp" />
+    <ClCompile Include="CommandLine.cpp" />
+    <ClCompile Include="CommandLineParse.cpp" />
     <ClCompile Include="SelectMediaType.cpp" />
     <ClCompile Include="Shaders.cpp" />
     <ClCompile Include="ShockwaveGraph.cpp" />
@@ -343,6 +353,7 @@ if not exist "$(OutDir)LAVFilters" if exist "$(SolutionDir)bin\mpc-hc_x86\LAVFil
     <ClCompile Include="WinHotkeyCtrl.cpp" />
     <ClCompile Include="..\thirdparty\XmlRpc4Win\TimXmlRpc.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ExcludedFromBuild>true</ExcludedFromBuild>
     </ClCompile>
     <ClCompile Include="YoutubeDL.cpp" />
   </ItemGroup>
@@ -410,6 +421,7 @@ if not exist "$(OutDir)LAVFilters" if exist "$(SolutionDir)bin\mpc-hc_x86\LAVFil
     <ClInclude Include="ComPropertyPage.h" />
     <ClInclude Include="ComPropertySheet.h" />
     <ClInclude Include="CoverArt.h" />
+    <ClInclude Include="CrashEventLog.h" />
     <ClInclude Include="CrashReporter.h" />
     <ClInclude Include="CShockwaveFlash.h" />
     <ClInclude Include="DebugShadersDlg.h" />
@@ -472,6 +484,7 @@ if not exist "$(OutDir)LAVFilters" if exist "$(SolutionDir)bin\mpc-hc_x86\LAVFil
     <ClInclude Include="PlayerBarDockContext.h" />
     <ClInclude Include="PlayerCaptureBar.h" />
     <ClInclude Include="PlayerCaptureDialog.h" />
+    <ClInclude Include="PlayerGraph.h" />
     <ClInclude Include="PlayerInfoBar.h" />
     <ClInclude Include="PlayerListCtrl.h" />
     <ClInclude Include="PlayerNavigationBar.h" />
@@ -483,6 +496,7 @@ if not exist "$(OutDir)LAVFilters" if exist "$(SolutionDir)bin\mpc-hc_x86\LAVFil
     <ClInclude Include="PlayerSubresyncBar.h" />
     <ClInclude Include="PlayerToolBar.h" />
     <ClInclude Include="Playlist.h" />
+    <ClInclude Include="PanNScan.h" />
     <ClInclude Include="PnSPresetsDlg.h" />
     <ClInclude Include="PPageAccelTbl.h" />
     <ClInclude Include="PPageAdvanced.h" />
@@ -527,6 +541,14 @@ if not exist "$(OutDir)LAVFilters" if exist "$(SolutionDir)bin\mpc-hc_x86\LAVFil
     <ClInclude Include="SaveTextFileDialog.h" />
     <ClInclude Include="SaveThumbnailsDialog.h" />
     <ClInclude Include="Snapshot.h" />
+    <ClInclude Include="CaptureController.h" />
+    <ClInclude Include="DiscController.h" />
+    <ClInclude Include="FavoritesRecent.h" />
+    <ClInclude Include="VideoGeometry.h" />
+    <ClInclude Include="ApiBridge.h" />
+    <ClInclude Include="SubtitleController.h" />
+    <ClInclude Include="ShaderController.h" />
+    <ClInclude Include="CommandLine.h" />
     <ClInclude Include="SelectMediaType.h" />
     <ClInclude Include="SMTC2Compat.h" />
     <ClInclude Include="SettingsDefines.h" />

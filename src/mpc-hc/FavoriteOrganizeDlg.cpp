@@ -25,6 +25,9 @@
 #include "FavoriteOrganizeDlg.h"
 #include "mplayerc.h"
 #include "MainFrm.h"
+#include "OpenDlg.h"
+#include "PathUtils.h"
+#include "FavoritesRecent.h"
 #include "CMPCTheme.h"
 #undef SubclassWindow
 
@@ -116,6 +119,8 @@ BEGIN_MESSAGE_MAP(CFavoriteOrganizeDlg, CMPCThemeModelessResizableDialog)
     ON_NOTIFY(TCN_SELCHANGE, IDC_TAB1, OnTcnSelchangeTab1)
     ON_WM_DRAWITEM()
     ON_NOTIFY(LVN_ITEMCHANGED, IDC_LIST2, OnLvnItemchangedList2)
+    ON_BN_CLICKED(IDC_BUTTON5, OnBrowseBnClicked)
+    ON_UPDATE_COMMAND_UI(IDC_BUTTON5, OnUpdateBrowseBn)
     ON_BN_CLICKED(IDC_BUTTON1, OnRenameBnClicked)
     ON_UPDATE_COMMAND_UI(IDC_BUTTON1, OnUpdateRenameBn)
     ON_BN_CLICKED(IDC_BUTTON2, OnDeleteBnClicked)
@@ -175,9 +180,15 @@ BOOL CFavoriteOrganizeDlg::OnInitDialog()
 
 void CFavoriteOrganizeDlg::LoadList() {
     const CAppSettings& s = AfxGetAppSettings();
-    s.GetFav(FAV_FILE, m_sl[0]);
-    s.GetFav(FAV_DVD, m_sl[1]);
-    s.GetFav(FAV_DEVICE, m_sl[2]);
+    const favtype types[] = { FAV_FILE, FAV_DVD, FAV_DEVICE };
+    for (int i = 0; i < 3; i++) {
+        std::list<CString> favs;
+        s.GetFav(types[i], favs);
+        m_sl[i].RemoveAll();
+        for (const CString& fav : favs) {
+            m_sl[i].AddTail(fav);
+        }
+    }
 
     SetupList(false);
     m_bModified = false;
@@ -190,6 +201,18 @@ void CFavoriteOrganizeDlg::ShowAndLoad()
 }
 
 void CFavoriteOrganizeDlg::AddItemToVisualList(int tabIndex, const CString& favoriteString) {
+    // Rebuilding the visual list from the in-memory one below would drop the renames,
+    // moves and deletions not applied yet, so bring those over first. This has to
+    // come before adding, as it rebuilds the in-memory list from the visual one.
+    if (m_tab.GetCurSel() == tabIndex) {
+        SetupList(true);
+    }
+
+    // Match CAppSettings::AddFav, using the list including unapplied edits.
+    if (m_sl[tabIndex].Find(favoriteString)) {
+        return;
+    }
+
     // Add to the in-memory list
     m_sl[tabIndex].AddTail(favoriteString);
 
@@ -228,6 +251,7 @@ void CFavoriteOrganizeDlg::OnTcnSelchangeTab1(NMHDR* pNMHDR, LRESULT* pResult)
     SetupList(false);
 
     m_list.SetWindowPos(&wndTop, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    UpdateDialogControls(this, TRUE); // Browse is only available on the Files tab
 
     *pResult = 0;
 }
@@ -314,6 +338,47 @@ void CFavoriteOrganizeDlg::OnDrawItem(int nIDCtl, LPDRAWITEMSTRUCT lpDrawItemStr
     }
 }
 
+void CFavoriteOrganizeDlg::OnBrowseBnClicked()
+{
+    // Pick a file, URL or playlist without opening it, in the same dialog as File > Open
+    COpenDlg dlg(this);
+    dlg.SetForFavorites(true);
+    if (dlg.DoModal() != IDOK || dlg.GetFileNames().empty() || dlg.GetFileNames().front().IsEmpty()) {
+        return;
+    }
+
+    const CAppSettings& s = AfxGetAppSettings();
+    CString relativeDrive;
+    relativeDrive.Format(_T("%d"), s.bFavRelativeDrive);
+
+    // Same layout as CMainFrame::AddFavorite: name;position;relative drive;paths
+    auto addFavorite = [&](const std::list<CString>& paths) {
+        CString first = paths.front();
+        std::list<CString> args;
+        // named after the file, which can be changed with Rename
+        args.push_back(PathUtils::IsURL(first) ? first : PathUtils::StripPathOrUrl(first));
+        args.push_back(_T("0")); // nothing has been played, so there is no position to remember
+        args.push_back(relativeDrive);
+        args.insert(args.end(), paths.begin(), paths.end());
+        AddItemToVisualList(0, ImplodeEsc(args, _T(';')));
+    };
+
+    if (dlg.HasMultipleFiles()) {
+        // several files picked at once each become a favorite of their own
+        for (const CString& path : dlg.GetFileNames()) {
+            addFavorite({ path });
+        }
+    } else {
+        // a file with its dub, which are played together
+        addFavorite(dlg.GetFileNames());
+    }
+}
+
+void CFavoriteOrganizeDlg::OnUpdateBrowseBn(CCmdUI* pCmdUI)
+{
+    pCmdUI->Enable(m_tab.GetCurSel() == 0); // Files
+}
+
 void CFavoriteOrganizeDlg::OnRenameBnClicked()
 {
     if (POSITION pos = m_list.GetFirstSelectedItemPosition()) {
@@ -344,10 +409,10 @@ void CFavoriteOrganizeDlg::PlayFavorite(int nItem)
 {
     switch (m_tab.GetCurSel()) {
         case 0: // Files
-            ((CMainFrame*)GetParentFrame())->PlayFavoriteFile(m_sl[0].GetAt((POSITION)m_list.GetItemData(nItem)));
+            ((CMainFrame*)GetParentFrame())->m_favorites.PlayFavoriteFile(m_sl[0].GetAt((POSITION)m_list.GetItemData(nItem)));
             break;
         case 1: // DVDs
-            ((CMainFrame*)GetParentFrame())->PlayFavoriteDVD(m_sl[1].GetAt((POSITION)m_list.GetItemData(nItem)));
+            ((CMainFrame*)GetParentFrame())->m_favorites.PlayFavoriteDVD(m_sl[1].GetAt((POSITION)m_list.GetItemData(nItem)));
             break;
         case 2: // Devices
             break;
@@ -510,9 +575,14 @@ void CFavoriteOrganizeDlg::SaveChanges()
     SetupList(true);
 
     CAppSettings& s = AfxGetAppSettings();
-    s.SetFav(FAV_FILE, m_sl[0]);
-    s.SetFav(FAV_DVD, m_sl[1]);
-    s.SetFav(FAV_DEVICE, m_sl[2]);
+    const favtype types[] = { FAV_FILE, FAV_DVD, FAV_DEVICE };
+    for (int i = 0; i < 3; i++) {
+        std::list<CString> favs;
+        for (POSITION pos = m_sl[i].GetHeadPosition(); pos;) {
+            favs.push_back(m_sl[i].GetNext(pos));
+        }
+        s.SetFav(types[i], favs);
+    }
 
     m_bModified = false;
 }
@@ -564,6 +634,7 @@ void CFavoriteOrganizeDlg::SetupAnchors()
 {
     AddAnchor(IDC_TAB1, TOP_LEFT, BOTTOM_RIGHT);
     AddAnchor(IDC_LIST2, TOP_LEFT, BOTTOM_RIGHT);
+    AddAnchor(IDC_BUTTON5, TOP_RIGHT);
     AddAnchor(IDC_BUTTON1, TOP_RIGHT);
     AddAnchor(IDC_BUTTON2, TOP_RIGHT);
     AddAnchor(IDC_BUTTON3, TOP_RIGHT);
@@ -619,10 +690,10 @@ void CFavoriteOrganizeDlg::CopyToClipboard()
     for(POSITION pos = m_list.GetFirstSelectedItemPosition(); pos; ) {
         int iItem = m_list.GetNextSelectedItem(pos);
         const CString& fav = pSL->GetAt((POSITION)m_list.GetItemData(iItem));
-        CAtlList<CString> args;
-        ((CMainFrame*)GetParentFrame())->ParseFavoriteFile(fav, args);
+        std::list<CString> args;
+        ((CMainFrame*)GetParentFrame())->m_favorites.ParseFavoriteFile(fav, args);
 
-        CString path = args.GetHead().Trim();
+        CString path = args.front().Trim();
         if (!path.IsEmpty()) {
             favorites.Append(path);
             favorites.Append(_T("\r\n"));

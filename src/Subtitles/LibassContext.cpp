@@ -166,8 +166,8 @@ void ParseSrtLine(std::string& srtLine, const STSStyle& style) {
                     } else if (tagname == "font") {
                         int font_size = (int)std::round(style.fontSize);
                         subtitle_output.append("{\\c}");
-                        CT2CA tmpFontName(style.fontName);
-                        subtitle_output.append("{\\fn" + std::string(tmpFontName) + "}");
+                        CStringA tmpFontName = UTF16To8(style.fontName);
+                        subtitle_output.append("{\\fn" + std::string((LPCSTR)tmpFontName) + "}");
                         subtitle_output.append("{\\fs" + std::to_string(font_size) + "}");
                     } else {
                         // Unknown closing tag. If it is closing an unknown tag, ignore it. Otherwise, display it
@@ -251,7 +251,7 @@ void ParseSrtLine(std::string& srtLine, const STSStyle& style) {
 }
 
 void srt_header(char (&outBuffer)[1024], const STSStyle& style, OpenTypeLang::HintStr openTypeLangHint) {
-    CT2CA tmpFontName(style.fontName);
+    CStringA tmpFontName = UTF16To8(style.fontName);
 
     // Generate a standard ass header
     CStringA langTagStr = "";
@@ -281,7 +281,7 @@ void srt_header(char (&outBuffer)[1024], const STSStyle& style, OpenTypeLang::Hi
         style.ScaledBorderAndShadow ? "yes" : "no",
         style.Kerning ? "yes" : "no",
         (LPCSTR)langTagStr,
-        std::string(tmpFontName).c_str(), (int)std::round(style.fontSize), style.colors[0],
+        (LPCSTR)tmpFontName, (int)std::round(style.fontSize), style.colors[0],
         style.colors[1], style.colors[2], style.colors[3],
         style.fontWeight == FW_BOLD ? 1 : 0,
         style.fItalic ? 1 : 0,
@@ -365,11 +365,11 @@ ASS_Track* srt_read_data(ASS_Library* library, ASS_Track* track, std::istream &s
             } else {
                 ParseSrtLine(lineOut, style);
 
-                CT2CA tmpCustomTags(style.customTags);
+                CStringA tmpCustomTags = UTF16To8(style.customTags);
                 _snprintf_s(outBuffer, _TRUNCATE, "Dialogue: 0,%d:%02d:%02d.%02d,%d:%02d:%02d.%02d,Default,,0,0,0,,{\\blur%u}%s%s",
                     start[0], start[1], start[2],
                     (int)floor((double)start[3] / 10.0), end[0], end[1],
-                    end[2], (int)floor((double)end[3] / 10.0), style.fBlur, std::string(tmpCustomTags).c_str(), lineOut.c_str());
+                    end[2], (int)floor((double)end[3] / 10.0), style.fBlur, (LPCSTR)tmpCustomTags, lineOut.c_str());
                 ass_process_data(track, outBuffer, static_cast<int>(strnlen_s(outBuffer, sizeof(outBuffer))));
             }
         }
@@ -521,8 +521,6 @@ LibassContext::LibassContext(CSimpleTextSubtitle* sts)
     , m_ass(nullptr)
     , m_renderer(nullptr)
     , m_track(nullptr)
-    , rtCurrent(0)
-    , curTimeInitialized(false)
 {
 }
 
@@ -777,8 +775,8 @@ bool LibassContext::LoadASSFile(Subtitle::SubType subType) {
 
     if (!m_track) return false;
 
-    CT2CA tmpFontName(defStyle.fontName);
-    ass_set_fonts(m_renderer.get(), NULL, std::string(tmpFontName).c_str(), ASS_FONTPROVIDER_AUTODETECT, NULL, 0);
+    CStringA tmpFontName = UTF16To8(defStyle.fontName);
+    ass_set_fonts(m_renderer.get(), NULL, (LPCSTR)tmpFontName, ASS_FONTPROVIDER_AUTODETECT, NULL, 0);
 
     m_assloaded = true;
 
@@ -799,8 +797,8 @@ bool LibassContext::LoadASSTrack(char* data, int size, Subtitle::SubType subType
     } else { //subType == Subtitle::SSA/ASS
         LoadTrackData(m_track.get(), data, size);
     }
-    CT2CA tmpFontName(defStyle.fontName);
-    ass_set_fonts(m_renderer.get(), NULL, std::string(tmpFontName).c_str(), ASS_FONTPROVIDER_AUTODETECT, NULL, 0);
+    CStringA tmpFontName = UTF16To8(defStyle.fontName);
+    ass_set_fonts(m_renderer.get(), NULL, (LPCSTR)tmpFontName, ASS_FONTPROVIDER_AUTODETECT, NULL, 0);
     //don't set m_assfontloaded here, in case we can load embedded fonts later?
 
     m_assloaded = true;
@@ -855,8 +853,8 @@ void LibassContext::LoadASSFont() {
         }
         m_assfontloaded = true;
         STSStyle defStyle = m_STS->m_SubRendererSettings.defaultStyle;
-        CT2CA tmpFontName(defStyle.fontName);
-        ass_set_fonts(renderer, NULL, std::string(tmpFontName).c_str(), ASS_FONTPROVIDER_AUTODETECT, NULL, 0);
+        CStringA tmpFontName = UTF16To8(defStyle.fontName);
+        ass_set_fonts(renderer, NULL, (LPCSTR)tmpFontName, ASS_FONTPROVIDER_AUTODETECT, NULL, 0);
     }
 }
 
@@ -876,24 +874,67 @@ CRect LibassContext::GetSPDRect(SubPicDesc& spd) {
     return spdRect;
 }
 
-POSITION LibassContext::GetStartPosition(REFERENCE_TIME rt, double fps) {
-    if (m_assloaded) {
-        rtCurrent = rt;
-        curTimeInitialized = true;
-        return (POSITION)1;
+void LibassContext::EnsureTimeline() {
+    if (m_timeline.NeedsRebuild(m_track->n_events, m_timelineGeneration)) {
+        m_timeline.Build(m_track.get(), m_timelineGeneration);
     }
-    return (POSITION)0;
+}
+
+// libass shows an event while Start <= now < Start + Duration in ms, and
+// Render passes now = rt / 10000, so a segment boundary in ms times 10000 is
+// the exact reference time at which the picture changes.
+POSITION LibassContext::GetStartPosition(REFERENCE_TIME rt, double fps) {
+    if (!m_assloaded || !m_track) {
+        return nullptr;
+    }
+    EnsureTimeline();
+    size_t i = m_timeline.FindAt(rt / 10000);
+    return i == LibassTimeline::npos ? nullptr : (POSITION)(INT_PTR)(i + 1);
 }
 
 POSITION LibassContext::GetNext(POSITION pos) {
-    return (POSITION)0;
+    size_t next = (size_t)(INT_PTR)pos;  // the index after pos's segment
+    return next < m_timeline.Count() ? (POSITION)(INT_PTR)(next + 1) : nullptr;
 }
 
-REFERENCE_TIME LibassContext::GetCurrent(POSITION pos) {
-    if (m_assloaded && curTimeInitialized) {
-        return rtCurrent;
+REFERENCE_TIME LibassContext::GetStart(POSITION pos) {
+    size_t i = (size_t)(INT_PTR)pos - 1;
+    return i < m_timeline.Count() ? m_timeline.At(i).start * 10000 : 0;
+}
+
+REFERENCE_TIME LibassContext::GetStop(POSITION pos) {
+    size_t i = (size_t)(INT_PTR)pos - 1;
+    return i < m_timeline.Count() ? m_timeline.At(i).stop * 10000 : 0;
+}
+
+bool LibassContext::IsAnimated(POSITION pos) {
+    size_t i = (size_t)(INT_PTR)pos - 1;
+    return i < m_timeline.Count() && m_timeline.At(i).animated;
+}
+
+size_t LibassContext::GetEventsAt(long long ms, std::vector<LibassTimelineEvent>& visible, long long& nextStart) {
+    visible.clear();
+    nextStart = -1;
+    if (!m_assloaded || !m_track) {
+        return LibassTimeline::npos;
     }
-    return 0;
+    EnsureTimeline();
+    size_t i = m_timeline.FindAt(ms);
+    if (i == LibassTimeline::npos) {
+        return i;
+    }
+    if (ms < m_timeline.At(i).start) {
+        nextStart = m_timeline.At(i).start;  // in a gap, i is the next segment
+        return LibassTimeline::npos;
+    }
+    if (i + 1 < m_timeline.Count()) {
+        nextStart = m_timeline.At(i + 1).start;
+    }
+    std::vector<LibassTimelineEvent> events = LibassTimeline::EventsOf(m_track.get());
+    for (size_t e : LibassTimeline::VisibleAt(events.data(), events.size(), ms)) {
+        visible.push_back(events[e]);
+    }
+    return i;
 }
 
 STDMETHODIMP LibassContext::Render(REFERENCE_TIME rt, SubPicDesc& spd, RECT& bbox, CSize& size, CRect& frameRect) {
@@ -929,7 +970,9 @@ STDMETHODIMP LibassContext::Render(REFERENCE_TIME rt, SubPicDesc& spd, RECT& bbo
 
         CRect rcDirty;
         if (!RenderFrame(rt / 10000, spd, rcDirty)) {
-            return E_FAIL;
+            // nothing to draw at this time: an empty picture, which the queue
+            // keeps for the rest of the segment like the internal renderer's
+            return S_FALSE;
         }
 
         bbox = rcDirty;
@@ -1175,6 +1218,8 @@ void LibassContext::SetFrameSize(int w, int h) {
 
 void LibassContext::Unload() {
     m_assloaded = false;
+    m_timeline.Clear();
+    m_timelineGeneration++;
     if (m_track) m_track.reset();
     if (m_renderer) m_renderer.reset();
     if (m_ass) {
@@ -1182,7 +1227,26 @@ void LibassContext::Unload() {
     }
 }
 
-void LibassContext::LoadASSSample(char *data, int dataSize, REFERENCE_TIME tStart, REFERENCE_TIME tStop) {
+bool LibassContext::ProcessChunk(const char* data, int size, REFERENCE_TIME tStart, REFERENCE_TIME tStop) {
+    if (!m_assloaded || !m_track) {
+        return false;
+    }
+    // ass_process_chunk drops a chunk whose ReadOrder it has seen, so the
+    // count moves only when an event was really added
+    int before = m_track->n_events;
+    ass_process_chunk(m_track.get(), const_cast<char*>(data), size, tStart / 10000, (tStop - tStart) / 10000);
+    return m_track->n_events != before;
+}
+
+void LibassContext::FlushEvents() {
+    if (m_assloaded && m_track) {
+        ass_flush_events(m_track.get());
+        m_timelineGeneration++;  // a refill can reach the old count again
+    }
+}
+
+bool LibassContext::LoadASSSample(char *data, int dataSize, REFERENCE_TIME tStart, REFERENCE_TIME tStop) {
+    bool added = false;
     if (m_renderUsingLibass) {
         if (m_STS->m_subtitleType == Subtitle::SRT) { //received SRT sample, try to use libass to handle
             STSStyle& defStyle = m_STS->m_SubRendererSettings.defaultStyle;
@@ -1208,8 +1272,8 @@ void LibassContext::LoadASSSample(char *data, int dataSize, REFERENCE_TIME tStar
                 ParseSrtLine(str, defStyle);
 
                 // Add the custom tags
-                CT2CA tmpCustomTags(defStyle.customTags);
-                str.insert(0, std::string(tmpCustomTags));
+                CStringA tmpCustomTags = UTF16To8(defStyle.customTags);
+                str.insert(0, (LPCSTR)tmpCustomTags);
 
                 // Add blur
                 char blur[20]{};
@@ -1219,10 +1283,11 @@ void LibassContext::LoadASSSample(char *data, int dataSize, REFERENCE_TIME tStar
                 // ASS in MKV: ReadOrder, Layer, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 char outBuffer[1024]{};
                 _snprintf_s(outBuffer, _TRUNCATE, "%lld,0,Default,Main,0,0,0,,%s", m_iSubLineCount, str.c_str());
-                ass_process_chunk(m_track.get(), outBuffer, static_cast<int>(strnlen_s(outBuffer, sizeof(outBuffer))), tStart / 10000, (tStop - tStart) / 10000);
+                added = ProcessChunk(outBuffer, static_cast<int>(strnlen_s(outBuffer, sizeof(outBuffer))), tStart, tStop);
             }
         }
     }
+    return added;
 }
 
 void LibassContext::LoadTrackData(ASS_Track* track, char* data, int size) {

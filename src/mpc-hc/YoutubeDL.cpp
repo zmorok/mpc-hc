@@ -816,12 +816,11 @@ bool filterAudio(const Value& formats, YDLStreamDetails& ydl_sd)
     return found;
 }
 
-bool CYoutubeDLInstance::GetHttpStreams(CAtlList<YDLStreamURL>& streams, YDLPlaylistInfo& info, CString& useragent)
+bool CYoutubeDLInstance::GetHttpStreams(std::list<YDLStreamURL>& streams, YDLPlaylistInfo& info, CString& useragent)
 {
     CString url;
     CString extractor;
     YDLStreamDetails ydl_sd;
-    YDLStreamURL stream;
 
     if (pJSON->d.IsObject() && pJSON->d.HasMember(_T("extractor")) && pJSON->d[_T("extractor")].IsString()) {
         extractor = pJSON->d[_T("extractor")].GetString();
@@ -832,6 +831,8 @@ bool CYoutubeDLInstance::GetHttpStreams(CAtlList<YDLStreamURL>& streams, YDLPlay
     auto& s = AfxGetAppSettings();
 
     if (!bIsPlaylist) {
+        YDLStreamURL stream;
+
         if (pJSON->d.HasMember(_T("title")) && !pJSON->d[_T("title")].IsNull()) {
             stream.title = pJSON->d[_T("title")].GetString();
         }
@@ -841,7 +842,7 @@ bool CYoutubeDLInstance::GetHttpStreams(CAtlList<YDLStreamURL>& streams, YDLPlay
                 stream.video_url = pJSON->d[_T("url")].GetString();
                 stream.audio_url = _T("");
                 if (!stream.video_url.IsEmpty()) {
-                    streams.AddTail(stream);
+                    streams.push_back(stream);
                     return true;
                 }
             }
@@ -883,12 +884,12 @@ bool CYoutubeDLInstance::GetHttpStreams(CAtlList<YDLStreamURL>& streams, YDLPlay
                     }
                 }
             }
-            streams.AddTail(stream);
+            streams.push_back(stream);
             useragent = ydl_sd.useragent;
         } else if (filterAudio(pJSON->d[_T("formats")], ydl_sd)) {
             stream.audio_url = ydl_sd.url;
             stream.video_url = _T("");
-            streams.AddTail(stream);
+            streams.push_back(stream);
             useragent = ydl_sd.useragent;
         }
     } else {
@@ -904,13 +905,14 @@ bool CYoutubeDLInstance::GetHttpStreams(CAtlList<YDLStreamURL>& streams, YDLPlay
             for (rapidjson::SizeType i = 0; i < entries.Size(); i++) {
                 YDL_LOG(_T("Playlist entry %d"), i);
                 const Value& entry = entries[i];
+                YDLStreamURL stream;
 
                 if (!entry.HasMember(_T("formats")) || entry[_T("formats")].IsNull()) {
                     if (entry.HasMember(_T("url")) && !entry[_T("url")].IsNull()) {
                         stream.video_url = entry[_T("url")].GetString();
                         stream.audio_url = _T("");
                         if (!stream.video_url.IsEmpty()) {
-                            streams.AddTail(stream);
+                            streams.push_back(stream);
                         }
                     }
                     continue;
@@ -947,14 +949,14 @@ bool CYoutubeDLInstance::GetHttpStreams(CAtlList<YDLStreamURL>& streams, YDLPlay
                             stream.audio_url = ydl_sd.url;
                         }
                     }
-                    streams.AddTail(stream);
+                    streams.push_back(stream);
                     if (i == 0) {
                         useragent = ydl_sd.useragent;
                     }
                 } else if (filterAudio(entry[_T("formats")], ydl_sd)) {
                     stream.audio_url = ydl_sd.url;
                     stream.video_url = _T("");
-                    streams.AddTail(stream);
+                    streams.push_back(stream);
                     if (i == 0) {
                         useragent = ydl_sd.useragent;
                     }
@@ -962,7 +964,7 @@ bool CYoutubeDLInstance::GetHttpStreams(CAtlList<YDLStreamURL>& streams, YDLPlay
             }
         }
     }
-    return !streams.IsEmpty();
+    return !streams.empty();
 }
 
 bool CYoutubeDLInstance::loadJSON()
@@ -982,9 +984,9 @@ bool CYoutubeDLInstance::loadJSON()
     return true;
 }
 
-void CYoutubeDLInstance::loadSub(const Value& obj, CAtlList<YDLSubInfo>& subs, bool isAutomaticCaptions /*= false*/) {
+void CYoutubeDLInstance::loadSub(const Value& obj, std::list<YDLSubInfo>& subs, bool isAutomaticCaptions /*= false*/) {
     auto& s = AfxGetAppSettings();
-    CAtlList<CString> preferlist;
+    std::list<CString> preferlist;
     if (!s.sYDLSubsPreference.IsEmpty()) {
         if (s.sYDLSubsPreference.Find(_T(',')) != -1) {
             ExplodeMin(s.sYDLSubsPreference, preferlist, ',');
@@ -993,11 +995,11 @@ void CYoutubeDLInstance::loadSub(const Value& obj, CAtlList<YDLSubInfo>& subs, b
         }
     }
     if (!isAutomaticCaptions) {
-        subs.RemoveAll();
+        subs.clear();
     }
     for (Value::ConstMemberIterator iter = obj.MemberBegin(); iter != obj.MemberEnd(); ++iter) {
         CString lang(iter->name.GetString());
-        if (!preferlist.IsEmpty() && !isPrefer(preferlist, lang)) {
+        if (!preferlist.empty() && !isPrefer(preferlist, lang)) {
             continue;
         }
         if (iter->value.IsArray()) {
@@ -1018,7 +1020,7 @@ void CYoutubeDLInstance::loadSub(const Value& obj, CAtlList<YDLSubInfo>& subs, b
                 }
                 if (!sub.url.IsEmpty() || !sub.data.IsEmpty()) {
                     if (sub.ext.IsEmpty() || sub.ext == _T("vtt") || sub.ext == _T("ass") || sub.ext == _T("srt")) {
-                        subs.AddTail(sub);
+                        subs.push_back(sub);
                     }
                 }
             }
@@ -1026,10 +1028,8 @@ void CYoutubeDLInstance::loadSub(const Value& obj, CAtlList<YDLSubInfo>& subs, b
     }
 }
 
-bool CYoutubeDLInstance::isPrefer(CAtlList<CString>& list, CString& lang) {
-    POSITION pos = list.GetHeadPosition();
-    while (pos) {
-        CString la = list.GetNext(pos);
+bool CYoutubeDLInstance::isPrefer(std::list<CString>& list, CString& lang) {
+    for (const CString& la : list) {
         if (lang.Left(la.GetLength()) == la) return true;
     }
     return false;

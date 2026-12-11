@@ -205,6 +205,7 @@ BOOL CPPagePlayback::OnApply()
     s.nLoops = m_nLoops;
     s.eAfterPlayback = static_cast<CAppSettings::AfterPlayback>(m_iAfterPlayback);
     s.iZoomLevel = m_iZoomLevel - 1;
+    auto oldVerticalAlignVideo = s.iVerticalAlignVideo;
     s.iVerticalAlignVideo = static_cast<CAppSettings::verticalAlignVideoType>(verticalAlignVideo);
     s.fRememberZoomLevel = !!m_iRememberZoomLevel;
     s.nAutoFitFactorMin = m_nAutoFitFactorMin = std::min(std::max(m_nAutoFitFactorMin, 25), 100);
@@ -219,6 +220,9 @@ BOOL CPPagePlayback::OnApply()
     // There is no main frame when the option dialog is displayed stand-alone
     if (CMainFrame* pMainFrame = AfxGetMainFrame()) {
         pMainFrame->UpdateControlState(CMainFrame::UPDATE_VOLUME_STEP);
+        if (s.iVerticalAlignVideo != oldVerticalAlignVideo) {
+            pMainFrame->MoveVideoWindow();
+        }
     }
 
     return __super::OnApply();
@@ -228,7 +232,7 @@ void CPPagePlayback::OnHScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
 {
     if (*pScrollBar == m_volumectrl) {
         UpdateData();
-        ((CMainFrame*)GetParentFrame())->m_wndToolBar.Volume = m_nVolume; // nice shortcut...
+        ((CMainFrame*)GetParentFrame())->ToolBar().Volume = m_nVolume; // nice shortcut...
     } else if (*pScrollBar == m_balancectrl) {
         UpdateData();
         ((CMainFrame*)GetParentFrame())->SetBalance(m_nBalance); // see prev note...
@@ -330,7 +334,7 @@ void CPPagePlayback::OnCancel()
     const CAppSettings& s = AfxGetAppSettings();
 
     if (m_nVolume != m_oldVolume) {
-        ((CMainFrame*)GetParentFrame())->m_wndToolBar.Volume = m_oldVolume;    //not very nice solution
+        ((CMainFrame*)GetParentFrame())->ToolBar().Volume = m_oldVolume;    //not very nice solution
     }
     if (m_nBalance != s.nBalance) {
         ((CMainFrame*)GetParentFrame())->SetBalance(s.nBalance);

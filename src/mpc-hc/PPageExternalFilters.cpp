@@ -355,8 +355,8 @@ void CPPageExternalFilters::OnUpdateDeleteType(CCmdUI* pCmdUI)
 
 bool IsExternalVideoRenderer(CLSID clsid)
 {
-    return clsid == CLSID_MPCVR || clsid == CLSID_MadVR || clsid == CLSID_DXR || clsid == CLSID_EnhancedVideoRenderer || clsid == CLSID_VideoMixingRenderer9 || clsid == CLSID_VideoMixingRenderer || \
-        clsid == CLSID_VideoRenderer || clsid == CLSID_VideoRendererDefault || clsid == CLSID_OverlayMixer || clsid == CLSID_OverlayMixer2 || clsid == CLSID_NullRenderer;
+    return clsid == CLSID_MPCVR || clsid == CLSID_MadVR || clsid == CLSID_DXR || clsid == CLSID_EnhancedVideoRenderer || clsid == CLSID_FrankyRenderer || clsid == CLSID_VideoMixingRenderer9 || \
+        clsid == CLSID_VideoMixingRenderer || clsid == CLSID_VideoRenderer || clsid == CLSID_VideoRendererDefault || clsid == CLSID_OverlayMixer || clsid == CLSID_OverlayMixer2 || clsid == CLSID_NullRenderer;
 }
 
 bool IgnoreExternalFilter(CLSID clsid)
@@ -377,6 +377,15 @@ bool IgnoreExternalFilter(CLSID clsid)
     return false;
 }
 
+bool IsRedundantLAVFilters(CLSID clsid)
+{
+    if (clsid == GUID_LAVSplitter || clsid == GUID_LAVVideo || clsid == GUID_LAVAudio) {
+        return ::PathFileExistsW(CFGFilterLAV::GetFolderPath() + L"lavvideo.ax");
+    }
+
+    return false;
+}
+
 void CPPageExternalFilters::OnAddRegistered()
 {
     CRegFilterChooserDlg dlg(this);
@@ -391,6 +400,10 @@ void CPPageExternalFilters::OnAddRegistered()
                 } else if (IsExternalVideoRenderer(f->clsid)) {
                     AfxMessageBox(L"You can not add video renderers as external filter. You should select your preferred video renderer on the Playback Output settings page.", MB_OK);
                     continue;
+                } else if (IsRedundantLAVFilters(f->clsid)) {
+                    if (AfxMessageBox(L"MPC-HC already contains an internal copy of LAV Filters that has been optimized for use with the player. Using an external copy is unnecessary and may even cause problems.\n\nAre you sure you want to add this filter?", MB_YESNO | MB_DEFBUTTON2) == IDNO) {
+                        continue;
+                    }
                 }
 
                 CString name = f->name;
@@ -842,14 +855,11 @@ DROPEFFECT CPPageExternalFilters::OnDropAccept(COleDataObject*, DWORD, CPoint)
     return DROPEFFECT_COPY;
 }
 
-void CPPageExternalFilters::OnDropFiles(CAtlList<CString>& slFiles, DROPEFFECT)
+void CPPageExternalFilters::OnDropFiles(std::list<CString>& slFiles, DROPEFFECT)
 {
     SetActiveWindow();
 
-    POSITION pos = slFiles.GetHeadPosition();
-
-    while (pos) {
-        CString fn = slFiles.GetNext(pos);
+    for (const CString& fn : slFiles) {
 
         CFilterMapper2 fm2(false);
         fm2.Register(fn);

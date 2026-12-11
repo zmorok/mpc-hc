@@ -33,6 +33,7 @@
 COpenDlg::COpenDlg(CWnd* pParent /*=nullptr*/)
     : CMPCThemeResizableDialog(COpenDlg::IDD, pParent)
     , m_bAppendToPlaylist(FALSE)
+    , m_bForFavorites(false)
     , m_bMultipleFiles(false)
 {
 }
@@ -80,8 +81,8 @@ BOOL COpenDlg::OnInitDialog()
     MRU.ReadMediaHistory();
     m_cbMRU.ResetContent();
     for (int i = 0; i < MRU.GetSize(); i++) {
-        if (MRU[i].fns.GetCount() >0 && !MRU[i].fns.GetHead().IsEmpty()) {
-            m_cbMRU.AddString(MRU[i].fns.GetHead());
+        if (MRU[i].fns.size() >0 && !MRU[i].fns.front().IsEmpty()) {
+            m_cbMRU.AddString(MRU[i].fns.front());
         }
     }
     CorrectComboListWidth(m_cbMRU);
@@ -100,11 +101,19 @@ BOOL COpenDlg::OnInitDialog()
         m_cbMRU.SetCurSel(0);
     }
 
-    m_fns.RemoveAll();
+    m_fns.clear();
     m_path.Empty();
     m_pathDub.Empty();
     m_bMultipleFiles = false;
     m_bAppendToPlaylist = FALSE;
+
+    if (m_bForFavorites) {
+        // nothing is opened, so there is no playlist to add to
+        GetDlgItem(IDC_CHECK1)->ShowWindow(SW_HIDE);
+        SetWindowText(ResStr(IDS_FAVORITES_ADD_TITLE));
+        SetDlgItemText(IDC_STATIC2, ResStr(IDS_FAVORITES_ADD_PROMPT));
+        SetDlgItemText(IDC_STATIC3, ResStr(IDS_FAVORITES_ADD_PATH));
+    }
 
     SetupAnchors();
 
@@ -128,7 +137,7 @@ void COpenDlg::OnBrowseFile()
     CAppSettings& s = AfxGetAppSettings();
 
     CString filter;
-    CAtlArray<CString> mask;
+    std::vector<CString> mask;
     s.m_Formats.GetFilter(filter, mask);
 
     DWORD dwFlags = OFN_EXPLORER | OFN_ENABLESIZING | OFN_HIDEREADONLY | OFN_ALLOWMULTISELECT | OFN_ENABLEINCLUDENOTIFY | OFN_NOCHANGEDIR;
@@ -144,19 +153,19 @@ void COpenDlg::OnBrowseFile()
         return;
     }
 
-    m_fns.RemoveAll();
+    m_fns.clear();
     FileDialogUtils::GetSelectedPaths(fd, m_fns);
 
-    if (!m_fns.IsEmpty()) {
+    if (!m_fns.empty()) {
         if (s.fKeepHistory) {
-            s.lastQuickOpenPath = PathUtils::DirName(m_fns.GetHead());
+            s.lastQuickOpenPath = PathUtils::DirName(m_fns.front());
         }
 
-        if (m_fns.GetCount() > 1) {
+        if (m_fns.size() > 1) {
             m_bMultipleFiles = true;
             EndDialog(IDOK);
             return;
-        } else if (m_fns.GetHead()[m_fns.GetHead().GetLength() - 1] == '\\' || m_fns.GetHead()[m_fns.GetHead().GetLength() - 1] == '*') {
+        } else if (m_fns.front()[m_fns.front().GetLength() - 1] == '\\' || m_fns.front()[m_fns.front().GetLength() - 1] == '*') {
             m_bMultipleFiles = true;
             EndDialog(IDOK);
             return;
@@ -173,7 +182,7 @@ void COpenDlg::OnBrowseDubFile()
     const CAppSettings& s = AfxGetAppSettings();
 
     CString filter;
-    CAtlArray<CString> mask;
+    std::vector<CString> mask;
     s.m_Formats.GetAudioFilter(filter, mask);
 
     DWORD dwFlags = OFN_EXPLORER | OFN_ENABLESIZING | OFN_HIDEREADONLY | OFN_ENABLEINCLUDENOTIFY | OFN_NOCHANGEDIR;
@@ -196,10 +205,10 @@ void COpenDlg::OnOk()
 {
     UpdateData();
 
-    m_fns.RemoveAll();
-    m_fns.AddTail(PathUtils::Unquote(m_path));
+    m_fns.clear();
+    m_fns.push_back(PathUtils::Unquote(m_path));
     if (m_cbMRUDub.IsWindowEnabled() && !m_pathDub.IsEmpty()) {
-        m_fns.AddTail(PathUtils::Unquote(m_pathDub));
+        m_fns.push_back(PathUtils::Unquote(m_pathDub));
     }
 
     m_bMultipleFiles = false;

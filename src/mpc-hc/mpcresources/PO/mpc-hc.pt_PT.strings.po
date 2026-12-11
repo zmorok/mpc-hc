@@ -760,6 +760,10 @@ msgctxt "IDS_PPAGE_OUTPUT_MPCVR"
 msgid "MPC Video Renderer"
 msgstr "Renderizador de vídeo MPC"
 
+msgctxt "IDS_PPAGE_OUTPUT_FRANKY"
+msgid "FrankyRenderer"
+msgstr ""
+
 msgctxt "IDS_PPAGE_OUTPUT_VMR7"
 msgid "Video Mixing Renderer 7"
 msgstr "Video Mixing Renderer 7"
@@ -945,6 +949,10 @@ msgid ""
 "Can utilize either D3D9 or D3D11."
 msgstr ""
 
+msgctxt "IDC_DSFRANKY"
+msgid "Advanced video renderer that uses libplacebo."
+msgstr ""
+
 msgctxt "IDS_PPAGE_OUTPUT_SYNC"
 msgid "Sync Renderer"
 msgstr "Renderizador de Sync"
@@ -1007,6 +1015,10 @@ msgstr ""
 
 msgctxt "IDS_PPAGE_OUTPUT_SUPPORT_LIMITED"
 msgid "Does not support all player functionality."
+msgstr ""
+
+msgctxt "IDS_PPAGE_OUTPUT_SUPPORT_FRANKY"
+msgid "Supports all player functionality, except pixelshaders."
 msgstr ""
 
 msgctxt "IDS_PPAGE_OUTPUT_AUD_NULL_COMP"
@@ -1251,6 +1263,20 @@ msgstr ""
 msgctxt "IDS_FAVORITES_ADD"
 msgid "&Add to Favorites..."
 msgstr "&Adicionar aos favoritos..."
+
+msgctxt "IDS_FAVORITES_ADD_TITLE"
+msgid "Add to Favorites"
+msgstr ""
+
+msgctxt "IDS_FAVORITES_ADD_PROMPT"
+msgid ""
+"Enter a file, folder, playlist or URL to add to Favorites without opening "
+"it."
+msgstr ""
+
+msgctxt "IDS_FAVORITES_ADD_PATH"
+msgid "File, folder, playlist or URL:"
+msgstr ""
 
 msgctxt "IDS_FAVORITES_ORGANIZE"
 msgid "Organize Favorites..."
@@ -1516,6 +1542,10 @@ msgstr "Título"
 msgctxt "IDS_INFOBAR_AUTHOR"
 msgid "Author"
 msgstr "Autor"
+
+msgctxt "IDS_INFOBAR_ALBUM"
+msgid "Album"
+msgstr ""
 
 msgctxt "IDS_INFOBAR_COPYRIGHT"
 msgid "Copyright"

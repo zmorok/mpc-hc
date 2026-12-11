@@ -405,7 +405,7 @@ bool CWebClientSocket::OnCommand(CStringA& hdr, CStringA& body, CStringA& mime)
         if (id > 0) {
             if (id == ID_FILE_EXIT) {
                 m_pMainFrame->PostMessage(WM_COMMAND, id);
-            } else {
+            } else if (!m_pWebServer->IsStopping()) {
                 // Commands that open a modal dialog do not return until that dialog is
                 // dismissed at the player. Waiting for them would block this thread, and
                 // with it every other web client, so bound the wait instead. The command
@@ -442,11 +442,11 @@ bool CWebClientSocket::OnCommand(CStringA& hdr, CStringA& body, CStringA& mime)
                 }
             } else if (arg == _T(WEB_CMD_SETVOLUME) && m_request.Lookup("volume", arg)) {
                 int volume = _tcstol(arg, nullptr, 10);
-                m_pMainFrame->m_wndToolBar.Volume = std::min(std::max(volume, 0), 100);
+                m_pMainFrame->ToolBar().Volume = std::min(std::max(volume, 0), 100);
             } else if (arg == _T(CMD_SETPLAYLISTINDEX) && m_request.Lookup("index", arg)) {
                 int index = _tstoi(arg);
-                if (index >= 0 && index < m_pMainFrame->m_wndPlaylistBar.GetCount()) {
-                    m_pMainFrame->m_wndPlaylistBar.SetSelIdx(index);
+                if (index >= 0 && index < m_pMainFrame->PlaylistBar().GetCount()) {
+                    m_pMainFrame->PlaylistBar().SetSelIdx(index);
                     // Post rather than call directly: OpenCurPlaylistItem() tears down and
                     // rebuilds the graph, which is only safe from the top of the message
                     // loop. Every other call site (playlist double-click, context menu,
@@ -538,7 +538,7 @@ bool CWebClientSocket::OnBrowser(CStringA& hdr, CStringA& body, CStringA& mime)
             }
 
             CAutoVectorPtr<BYTE> buff;
-            if (buff.Allocate(4 + len)) {
+            if (!m_pWebServer->IsStopping() && buff.Allocate(4 + len)) {
                 BYTE* p = buff;
                 *(DWORD*)p = (DWORD)cmdln.GetCount();
                 p += sizeof(DWORD);
@@ -551,11 +551,19 @@ bool CWebClientSocket::OnBrowser(CStringA& hdr, CStringA& body, CStringA& mime)
                     p += len;
                 }
 
-                COPYDATASTRUCT cds;
-                cds.dwData = 0x6ABE51;
-                cds.cbData = DWORD(p - buff);
-                cds.lpData = (void*)(BYTE*)buff;
-                m_pMainFrame->SendMessage(WM_COPYDATA, (WPARAM)nullptr, (LPARAM)&cds);
+                auto pcds = std::make_unique<COPYDATASTRUCT>();
+                pcds->dwData = 0x6ABE51;
+                pcds->cbData = DWORD(p - buff);
+                pcds->lpData = (void*)(BYTE*)buff;
+                // bounded as in OnCommand. Within one process WM_COPYDATA is not
+                // copied, and a send that timed out is still delivered later, so
+                // in that case the frame gets to keep (and we leak) both buffers
+                DWORD_PTR dwResult;
+                if (!::SendMessageTimeout(m_pMainFrame->GetSafeHwnd(), WM_COPYDATA, (WPARAM)nullptr, (LPARAM)pcds.get(),
+                                          SMTO_NORMAL, 5000, &dwResult) && GetLastError() == ERROR_TIMEOUT) {
+                    pcds.release();
+                    buff.Detach();
+                }
             }
 
             CLongPath p(path);
@@ -563,7 +571,7 @@ bool CWebClientSocket::OnBrowser(CStringA& hdr, CStringA& body, CStringA& mime)
             path = (LPCTSTR)p;
         }
     } else {
-        path = m_pMainFrame->m_wndPlaylistBar.GetCurFileName();
+        path = m_pMainFrame->PlaylistBar().GetCurFileName();
 
         if (!PathUtils::IsURL(path) && CFileGetStatus(path, fs) && !(fs.m_attribute & CFile::directory)) {
             CLongPath p(path);
@@ -692,7 +700,7 @@ bool CWebClientSocket::OnBrowser(CStringA& hdr, CStringA& body, CStringA& mime)
 
 bool CWebClientSocket::OnControls(CStringA& hdr, CStringA& body, CStringA& mime)
 {
-    CString path = m_pMainFrame->m_wndPlaylistBar.GetCurFileName();
+    CString path = m_pMainFrame->PlaylistBar().GetCurFileName();
     CString dir;
 
     if (!path.IsEmpty() && !PathUtils::IsURL(path)) {
@@ -747,65 +755,70 @@ bool CWebClientSocket::OnControls(CStringA& hdr, CStringA& body, CStringA& mime)
 
 bool CWebClientSocket::OnVariables(CStringA& hdr, CStringA& body, CStringA& mime)
 {
-    CString path = m_pMainFrame->m_wndPlaylistBar.GetCurFileName();
-    CString dir;
-    CString strName;
+    // the page is read here, the player state on the UI thread (the page is
+    // captured by value, see BuildOnUIThread)
+    CStringA page;
+    m_pWebServer->LoadPage(IDR_HTML_VARIABLES, page, AToT(m_path));
 
-    if (!path.IsEmpty() && !PathUtils::IsURL(path)) {
-        CLongPath p(path);
-        p.RemoveFileSpec();
-        dir = (LPCTSTR)p;
-    }
+    return BuildOnUIThread([page](CMainFrame* pMainFrame, CStringA& body) {
+        CString path = pMainFrame->PlaylistBar().GetCurFileName();
+        CString dir;
+        CString strName;
 
-    OAFilterState fs = m_pMainFrame->GetMediaState();
-    CString state;
-    state.Format(_T("%d"), fs);
-    CString statestring;
-    switch (fs) {
-        case State_Stopped:
-            statestring.LoadString(IDS_CONTROLS_STOPPED);
-            break;
-        case State_Paused:
-            statestring.LoadString(IDS_CONTROLS_PAUSED);
-            break;
-        case State_Running:
-            statestring.LoadString(IDS_CONTROLS_PLAYING);
-            break;
-        default:
-            statestring = _T("N/A");
-            break;
-    }
+        if (!path.IsEmpty() && !PathUtils::IsURL(path)) {
+            CLongPath p(path);
+            p.RemoveFileSpec();
+            dir = (LPCTSTR)p;
+        }
 
-    CString volumelevel, muted;
-    volumelevel.Format(_T("%d"), m_pMainFrame->GetVolume());
-    muted.Format(_T("%d"), m_pMainFrame->IsMuted() ? 1 : 0);
+        OAFilterState fs = pMainFrame->GetMediaState();
+        CString state;
+        state.Format(_T("%d"), fs);
+        CString statestring;
+        switch (fs) {
+            case State_Stopped:
+                statestring.LoadString(IDS_CONTROLS_STOPPED);
+                break;
+            case State_Paused:
+                statestring.LoadString(IDS_CONTROLS_PAUSED);
+                break;
+            case State_Running:
+                statestring.LoadString(IDS_CONTROLS_PLAYING);
+                break;
+            default:
+                statestring = _T("N/A");
+                break;
+        }
 
-    CString reloadtime(_T("0")); // TODO
+        CString volumelevel, muted;
+        volumelevel.Format(_T("%d"), pMainFrame->GetVolume());
+        muted.Format(_T("%d"), pMainFrame->IsMuted() ? 1 : 0);
 
-    m_pWebServer->LoadPage(IDR_HTML_VARIABLES, body, AToT(m_path));
-    body.Replace("[file]", HtmlSpecialChars(UTF8(m_pMainFrame->GetFileName())));
-    body.Replace("[filepatharg]", UTF8Arg(path));
-    body.Replace("[filepath]", HtmlSpecialChars(UTF8(path)));
-    body.Replace("[filedirarg]", UTF8Arg(dir));
-    body.Replace("[filedir]", HtmlSpecialChars(UTF8(dir)));
-    body.Replace("[state]", UTF8(state));
-    body.Replace("[statestring]", UTF8(statestring));
-    body.Replace("[position]", UTF8(NumToCString(std::lround(m_pMainFrame->GetPos() / 10000i64))));
-    body.Replace("[positionstring]", UTF8(ReftimeToString2(m_pMainFrame->GetPos())));
-    body.Replace("[duration]", UTF8(NumToCString(std::lround(m_pMainFrame->GetDur() / 10000i64))));
-    body.Replace("[durationstring]", UTF8(ReftimeToString2(m_pMainFrame->GetDur())));
-    body.Replace("[volumelevel]", UTF8(volumelevel));
-    body.Replace("[muted]", UTF8(muted));
-    body.Replace("[playbackrate]", UTF8(NumToCString(m_pMainFrame->GetPlayingRate())));
-    body.Replace("[size]", UTF8(GetSize(m_pMainFrame)));
-    body.Replace("[reloadtime]", UTF8(reloadtime));
-    body.Replace("[version]", UTF8(AfxGetMyApp()->m_strVersion));
-    m_pMainFrame->GetCurrentAudioTrackIdx(&strName);
-    body.Replace("[audiotrack]", HtmlSpecialChars(UTF8(strName)));
-    m_pMainFrame->GetCurrentSubtitleTrackIdx(&strName);
-    body.Replace("[subtitletrack]", HtmlSpecialChars(UTF8(strName)));
+        CString reloadtime(_T("0")); // TODO
 
-    return true;
+        body = page;
+        body.Replace("[file]", HtmlSpecialChars(UTF8(pMainFrame->GetFileName())));
+        body.Replace("[filepatharg]", UTF8Arg(path));
+        body.Replace("[filepath]", HtmlSpecialChars(UTF8(path)));
+        body.Replace("[filedirarg]", UTF8Arg(dir));
+        body.Replace("[filedir]", HtmlSpecialChars(UTF8(dir)));
+        body.Replace("[state]", UTF8(state));
+        body.Replace("[statestring]", UTF8(statestring));
+        body.Replace("[position]", UTF8(NumToCString(std::lround(pMainFrame->GetPos() / 10000i64))));
+        body.Replace("[positionstring]", UTF8(ReftimeToString2(pMainFrame->GetPos())));
+        body.Replace("[duration]", UTF8(NumToCString(std::lround(pMainFrame->GetDur() / 10000i64))));
+        body.Replace("[durationstring]", UTF8(ReftimeToString2(pMainFrame->GetDur())));
+        body.Replace("[volumelevel]", UTF8(volumelevel));
+        body.Replace("[muted]", UTF8(muted));
+        body.Replace("[playbackrate]", UTF8(NumToCString(pMainFrame->GetPlayingRate())));
+        body.Replace("[size]", UTF8(GetSize(pMainFrame)));
+        body.Replace("[reloadtime]", UTF8(reloadtime));
+        body.Replace("[version]", UTF8(AfxGetMyApp()->m_strVersion));
+        pMainFrame->GetCurrentAudioTrackIdx(&strName);
+        body.Replace("[audiotrack]", HtmlSpecialChars(UTF8(strName)));
+        pMainFrame->m_subs.GetCurrentSubtitleTrackIdx(&strName);
+        body.Replace("[subtitletrack]", HtmlSpecialChars(UTF8(strName)));
+    }, hdr, body, mime, nullptr);
 }
 
 bool CWebClientSocket::OnStatus(CStringA& hdr, CStringA& body, CStringA& mime)
@@ -813,7 +826,7 @@ bool CWebClientSocket::OnStatus(CStringA& hdr, CStringA& body, CStringA& mime)
     CString title;
     m_pMainFrame->GetWindowText(title);
 
-    CLongPath file(m_pMainFrame->m_wndPlaylistBar.GetCurFileName());
+    CLongPath file(m_pMainFrame->PlaylistBar().GetCurFileName());
 
     CString status;
     OAFilterState fs = m_pMainFrame->GetMediaState();
@@ -1077,8 +1090,13 @@ bool CWebClientSocket::OnDVBSetChannel(CStringA& hdr, CStringA& body, CStringA& 
         if (m_get.Lookup("idx", requestParam)
                 && _stscanf_s(requestParam, _T("%d"), &channelIdx) == 1
                 && channelIdx >= 0) {
-            if (AfxGetAppSettings().FindChannelByPref(channelIdx)) {
-                m_pMainFrame->SendMessage(WM_COMMAND, channelIdx + ID_NAVIGATE_JUMPTO_SUBITEM_START);
+            if (m_pWebServer->IsStopping()) {
+                hdr = "HTTP/1.0 503 Service Unavailable\r\n";
+            } else if (AfxGetAppSettings().FindChannelByPref(channelIdx)) {
+                // bounded as in OnCommand
+                DWORD_PTR dwResult;
+                ::SendMessageTimeout(m_pMainFrame->GetSafeHwnd(), WM_COMMAND, channelIdx + ID_NAVIGATE_JUMPTO_SUBITEM_START, 0,
+                                     SMTO_NORMAL, 5000, &dwResult);
             } else {
                 // Return a 404 if requested channel number was not found.
                 hdr = "HTTP/1.0 404 Not Found\r\n";
@@ -1189,14 +1207,14 @@ void CWebClientSocket::GetNavStreamTracksJSON(CMainFrame* pMainFrame, DWORD dwSe
         }
     };
 
-    if (pMainFrame->m_pSplitterSS) {
-        addStreamSelectFilter(pMainFrame->m_pSplitterSS);
+    if (pMainFrame->Graph().m_pSplitterSS) {
+        addStreamSelectFilter(pMainFrame->Graph().m_pSplitterSS);
     }
-    if (!count && pMainFrame->m_pOtherSS[0]) {
-        addStreamSelectFilter(pMainFrame->m_pOtherSS[0]);
+    if (!count && pMainFrame->Graph().m_pOtherSS[0]) {
+        addStreamSelectFilter(pMainFrame->Graph().m_pOtherSS[0]);
     }
-    if (!count && pMainFrame->m_pOtherSS[1]) {
-        addStreamSelectFilter(pMainFrame->m_pOtherSS[1]);
+    if (!count && pMainFrame->Graph().m_pOtherSS[1]) {
+        addStreamSelectFilter(pMainFrame->Graph().m_pOtherSS[1]);
     }
 }
 
@@ -1213,12 +1231,12 @@ CStringA CWebClientSocket::GetAudioTracksJSON(CMainFrame* pMainFrame)
 
         if (pMainFrame->GetPlaybackMode() == PM_DVD) {
             ULONG ulStreamsAvailable, ulCurrentStream;
-            if (pMainFrame->m_pDVDI
-                    && SUCCEEDED(pMainFrame->m_pDVDI->GetCurrentAudio(&ulStreamsAvailable, &ulCurrentStream))) {
+            if (pMainFrame->Graph().m_pDVDI
+                    && SUCCEEDED(pMainFrame->Graph().m_pDVDI->GetCurrentAudio(&ulStreamsAvailable, &ulCurrentStream))) {
                 for (ULONG i = 0; i < ulStreamsAvailable; i++) {
                     LCID lcid = 0;
                     CString name;
-                    if (SUCCEEDED(pMainFrame->m_pDVDI->GetAudioLanguage(i, &lcid)) && lcid) {
+                    if (SUCCEEDED(pMainFrame->Graph().m_pDVDI->GetAudioLanguage(i, &lcid)) && lcid) {
                         GetLocaleString(lcid, LOCALE_SENGLANGUAGE, name);
                     } else {
                         name.Format(IDS_AG_UNKNOWN, int(i + 1));
@@ -1232,12 +1250,12 @@ CStringA CWebClientSocket::GetAudioTracksJSON(CMainFrame* pMainFrame)
                     AppendJSONTrack(tracks, ID_AUDIO_SUBITEM_START + i, name);
                 }
             }
-        } else if (pMainFrame->m_pAudioSwitcherSS
-                   && SUCCEEDED(pMainFrame->m_pAudioSwitcherSS->Count(&cStreams)) && cStreams > 0) {
+        } else if (pMainFrame->Graph().m_pAudioSwitcherSS
+                   && SUCCEEDED(pMainFrame->Graph().m_pAudioSwitcherSS->Count(&cStreams)) && cStreams > 0) {
             for (long i = 0; i < (long)cStreams; i++) {
                 DWORD dwFlags;
                 CComHeapPtr<WCHAR> pszName;
-                if (FAILED(pMainFrame->m_pAudioSwitcherSS->Info(i, nullptr, &dwFlags, nullptr, nullptr, &pszName, nullptr, nullptr))) {
+                if (FAILED(pMainFrame->Graph().m_pAudioSwitcherSS->Info(i, nullptr, &dwFlags, nullptr, nullptr, &pszName, nullptr, nullptr))) {
                     break;
                 }
 
@@ -1266,7 +1284,7 @@ CStringA CWebClientSocket::GetSubtitleTracksJSON(CMainFrame* pMainFrame)
     CStringA tracks, json;
     int active = -1, count = 0;
 
-    if (pMainFrame->GetLoadState() == MLS::LOADED && !pMainFrame->m_fAudioOnly) {
+    if (pMainFrame->GetLoadState() == MLS::LOADED && !pMainFrame->IsAudioOnly()) {
         UINT baseID = ID_SUBTITLES_SUBITEM_START;
 
         // DVD subpicture streams are never handled by the internal subtitle
@@ -1274,12 +1292,12 @@ CStringA CWebClientSocket::GetSubtitleTracksJSON(CMainFrame* pMainFrame)
         if (pMainFrame->GetPlaybackMode() == PM_DVD) {
             ULONG ulStreamsAvailable, ulCurrentStream;
             BOOL bIsDisabled;
-            if (pMainFrame->m_pDVDI
-                    && SUCCEEDED(pMainFrame->m_pDVDI->GetCurrentSubpicture(&ulStreamsAvailable, &ulCurrentStream, &bIsDisabled))
+            if (pMainFrame->Graph().m_pDVDI
+                    && SUCCEEDED(pMainFrame->Graph().m_pDVDI->GetCurrentSubpicture(&ulStreamsAvailable, &ulCurrentStream, &bIsDisabled))
                     && ulStreamsAvailable > 0) {
                 for (ULONG i = 0; i < ulStreamsAvailable; i++) {
                     LCID lcid = 0;
-                    if (FAILED(pMainFrame->m_pDVDI->GetSubpictureLanguage(i, &lcid))) {
+                    if (FAILED(pMainFrame->Graph().m_pDVDI->GetSubpictureLanguage(i, &lcid))) {
                         continue;
                     }
 
@@ -1306,14 +1324,14 @@ CStringA CWebClientSocket::GetSubtitleTracksJSON(CMainFrame* pMainFrame)
 
         if (pMainFrame->GetPlaybackMode() == PM_DIGITAL_CAPTURE) {
             GetNavStreamTracksJSON(pMainFrame, 2, baseID, tracks, active);
-        } else if (!pMainFrame->m_pSubStreams.IsEmpty()) {
+        } else if (!pMainFrame->m_subs.m_pSubStreams.IsEmpty()) {
             // the internal subtitle renderer's menu has 6 items before the list
             baseID += 6;
 
-            POSITION pos = pMainFrame->m_pSubStreams.GetHeadPosition();
+            POSITION pos = pMainFrame->m_subs.m_pSubStreams.GetHeadPosition();
             int i = 0;
             while (pos) {
-                SubtitleInput& subInput = pMainFrame->m_pSubStreams.GetNext(pos);
+                SubtitleInput& subInput = pMainFrame->m_subs.m_pSubStreams.GetNext(pos);
 
                 if (CComQIPtr<IAMStreamSelect> pSSF = subInput.pSourceFilter) {
                     DWORD cStreams;
@@ -1334,7 +1352,7 @@ CStringA CWebClientSocket::GetSubtitleTracksJSON(CMainFrame* pMainFrame)
                             continue;
                         }
 
-                        if (subInput.pSubStream == pMainFrame->m_pCurrentSubInput.pSubStream
+                        if (subInput.pSubStream == pMainFrame->m_subs.m_pCurrentSubInput.pSubStream
                                 && dwFlags & (AMSTREAMSELECTINFO_ENABLED | AMSTREAMSELECTINFO_EXCLUSIVE)) {
                             active = count + i;
                         }
@@ -1348,7 +1366,7 @@ CStringA CWebClientSocket::GetSubtitleTracksJSON(CMainFrame* pMainFrame)
                         continue;
                     }
 
-                    if (subInput.pSubStream == pMainFrame->m_pCurrentSubInput.pSubStream) {
+                    if (subInput.pSubStream == pMainFrame->m_subs.m_pCurrentSubInput.pSubStream) {
                         active = count + i + pSubStream->GetStream();
                     }
 
@@ -1387,15 +1405,24 @@ CStringA CWebClientSocket::GetSubtitleTracksJSON(CMainFrame* pMainFrame)
 // costs one 503 rather than every other client's request. The request object is
 // shared with the frame, see CMainFrame::UIRequest: a send that timed out is
 // still delivered later, and by then this socket and its strings may be gone.
-bool CWebClientSocket::BuildOnUIThread(std::function<void(CMainFrame*, CStringA&)> build, CStringA& hdr, CStringA& body, CStringA& mime)
+// A null newMime leaves mime as the caller set it.
+bool CWebClientSocket::BuildOnUIThread(std::function<void(CMainFrame*, CStringA&)> build, CStringA& hdr, CStringA& body, CStringA& mime, LPCSTR newMime)
 {
+    if (m_pWebServer->IsStopping()) {
+        // the player is closing
+        hdr = "HTTP/1.0 503 Service Unavailable\r\n";
+        return true;
+    }
+
     auto pRequest = DEBUG_NEW CMainFrame::UIRequest{ std::move(build) };
 
     DWORD_PTR dwResult;
     if (::SendMessageTimeout(m_pMainFrame->GetSafeHwnd(), WM_MPC_UI_REQUEST, 0, reinterpret_cast<LPARAM>(pRequest),
                              SMTO_NORMAL, 5000, &dwResult)) {
         body = pRequest->body;
-        mime = "application/json";
+        if (newMime) {
+            mime = newMime;
+        }
     } else {
         if (GetLastError() != ERROR_TIMEOUT) {
             // not delivered at all (no frame to deliver to), so the frame's
@@ -1431,7 +1458,7 @@ void CWebClientSocket::BuildStatusJSON(CMainFrame* pMainFrame, CStringA& body)
 
     body = "{";
     body += "\"file\":" + JSONString(pMainFrame->GetFileName());
-    body += ",\"path\":" + JSONString(pMainFrame->m_wndPlaylistBar.GetCurFileName());
+    body += ",\"path\":" + JSONString(pMainFrame->PlaylistBar().GetCurFileName());
     body.AppendFormat(",\"state\":%ld", fs);
     body += ",\"stateString\":" + JSONString(statestring);
     body.AppendFormat(",\"position\":%ld,\"duration\":%ld",
@@ -1458,7 +1485,7 @@ void CWebClientSocket::BuildPlaylistJSON(CMainFrame* pMainFrame, CStringA& body)
     CStringA items;
     int index = 0;
 
-    CPlaylist& pl = pMainFrame->m_wndPlaylistBar.m_pl;
+    CPlaylist& pl = pMainFrame->PlaylistBar().m_pl;
     POSITION pos = pl.GetHeadPosition();
     while (pos) {
         CPlaylistItem& pli = pl.GetNext(pos);
@@ -1473,7 +1500,7 @@ void CWebClientSocket::BuildPlaylistJSON(CMainFrame* pMainFrame, CStringA& body)
     }
 
     body.Format("{\"active\":%d,\"items\":[%s]}",
-                pMainFrame->m_wndPlaylistBar.GetSelIdx(), items.GetString());
+                pMainFrame->PlaylistBar().GetSelIdx(), items.GetString());
 }
 
 bool CWebClientSocket::OnPlaylistJSON(CStringA& hdr, CStringA& body, CStringA& mime)
@@ -1607,7 +1634,7 @@ CString CWebClientSocket::GetSize(CMainFrame* pMainFrame)
     CString sizeString;
     LONGLONG size = 0;
 
-    if (CComQIPtr<IBaseFilter> pBF = pMainFrame->m_pFSF) {
+    if (CComQIPtr<IBaseFilter> pBF = pMainFrame->Graph().m_pFSF) {
         BeginEnumPins(pBF, pEP, pPin) {
             if (CComQIPtr<IAsyncReader> pAR = pPin) {
                 LONGLONG total, available;
@@ -1622,7 +1649,7 @@ CString CWebClientSocket::GetSize(CMainFrame* pMainFrame)
 
     if (size == 0) {
         WIN32_FIND_DATA wfd;
-        HANDLE hFind = FindFirstFile(pMainFrame->m_wndPlaylistBar.GetCurFileName(), &wfd);
+        HANDLE hFind = FindFirstFile(pMainFrame->PlaylistBar().GetCurFileName(), &wfd);
         if (hFind != INVALID_HANDLE_VALUE) {
             FindClose(hFind);
             size = (LONGLONG(wfd.nFileSizeHigh) << 32) | wfd.nFileSizeLow;
