@@ -181,10 +181,11 @@ namespace DSObjects
         CComPtr<IMFTransform>            m_pMixer;
         struct NativeRead {
             CComPtr<IDirect3DQuery9> completion;
-            REFERENCE_TIME time;
+            UINT64 readId;
             ULONGLONG submitted;
         };
         CAtlList<NativeRead>              m_NativeReads;
+        UINT64                           m_nNextNativeReadId = 0;
         bool                             m_bNativeReadFailed = false;
         HRESULT CompleteNativeReads(bool wait);
         CComPtr<IMediaEventSink>         m_pSink;

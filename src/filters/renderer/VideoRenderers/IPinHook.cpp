@@ -189,7 +189,8 @@ static const IID IID_LAVDXVA2Sample = {
 struct NativeSample {
     CComPtr<IMediaSample> sample;
     REFERENCE_TIME time;
-    bool processed = false;
+    UINT64 readId = 0;
+    bool wakeReceive = false;
     bool discontinuity = false;
 };
 static std::vector<NativeSample> g_nativeSamples;
@@ -242,22 +243,31 @@ void FailNativeSamples(HRESULT error)
     g_nativeSampleChanged.SetEvent();
 }
 
-bool MarkNativeSamplesProcessed(REFERENCE_TIME sampleTime)
+void WakeNativeSampleReceivers()
+{
+    CAutoLock lock(&g_nativeSampleLock);
+    for (auto& sample : g_nativeSamples) {
+        sample.wakeReceive = true;
+    }
+    g_nativeSampleChanged.SetEvent();
+}
+
+bool MarkNativeSamplesProcessed(REFERENCE_TIME sampleTime, UINT64 readId)
 {
     CAutoLock lock(&g_nativeSampleLock);
     bool discontinuity = false;
     bool markedAny = false;
     for (auto& sample : g_nativeSamples) {
-        if (!sample.processed && sample.time <= sampleTime) {
-            sample.processed = true;
+        if (sample.readId == 0 && sample.time <= sampleTime) {
+            sample.readId = readId;
             discontinuity |= sample.discontinuity;
             markedAny = true;
         }
     }
     if (!markedAny) {
         for (auto& sample : g_nativeSamples) {
-            if (!sample.processed) {
-                sample.processed = true;
+            if (sample.readId == 0) {
+                sample.readId = readId;
                 discontinuity |= sample.discontinuity;
                 break;
             }
@@ -267,12 +277,12 @@ bool MarkNativeSamplesProcessed(REFERENCE_TIME sampleTime)
     return discontinuity;
 }
 
-void ReleaseNativeSamplesBefore(REFERENCE_TIME sampleTime)
+void ReleaseNativeSamplesForRead(UINT64 readId)
 {
     CAutoLock lock(&g_nativeSampleLock);
     g_nativeSamples.erase(std::remove_if(g_nativeSamples.begin(), g_nativeSamples.end(),
-        [sampleTime](const NativeSample& sample) {
-            return sample.time < sampleTime || (sample.processed && sample.time <= sampleTime);
+        [readId](const NativeSample& sample) {
+            return sample.readId != 0 && sample.readId <= readId;
         }), g_nativeSamples.end());
     g_nativeSampleChanged.SetEvent();
 }
@@ -333,7 +343,7 @@ static HRESULT STDMETHODCALLTYPE ReceiveMine(IMemInputPinC* This, IMediaSample* 
                     return S_OK;
                 }
                 g_lastNativeInputTick = now;
-                g_nativeSamples.push_back({pSample, rtStart, false, g_nativeSkippedSamples});
+                g_nativeSamples.push_back({pSample, rtStart, 0, false, g_nativeSkippedSamples});
                 g_nativeSkippedSamples = false;
                 retained = true;
             }
@@ -357,7 +367,7 @@ static HRESULT STDMETHODCALLTYPE ReceiveMine(IMemInputPinC* This, IMediaSample* 
                 }
                 auto it = std::find_if(g_nativeSamples.begin(), g_nativeSamples.end(),
                     [pSample](const NativeSample& sample) { return sample.sample == pSample; });
-                if (it == g_nativeSamples.end() || it->processed || GetTickCount64() - waitStarted >= 100) {
+                if (it == g_nativeSamples.end() || it->readId != 0 || it->wakeReceive || GetTickCount64() - waitStarted >= 100) {
                     break;
                 }
             }

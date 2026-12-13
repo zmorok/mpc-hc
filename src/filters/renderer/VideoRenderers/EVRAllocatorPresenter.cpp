@@ -1165,7 +1165,7 @@ HRESULT CEVRAllocatorPresenter::CompleteNativeReads(bool wait)
             }
             return hr;
         }
-        ReleaseNativeSamplesBefore(read.time);
+        ReleaseNativeSamplesForRead(read.readId);
         m_NativeReads.RemoveHead();
     }
     return S_OK;
@@ -1196,7 +1196,7 @@ bool CEVRAllocatorPresenter::GetImageFromMixer()
         // Bound outstanding reads by the presenter's existing surface pool.
         if (m_NativeReads.GetCount() >= m_nNbDXSurface) {
             if (m_bHookedReceive && m_nRenderState != Started && HasNativeSamples()) {
-                MarkNativeSamplesProcessed(MAXLONGLONG);
+                WakeNativeSampleReceivers();
             }
             break;
         }
@@ -1204,7 +1204,7 @@ bool CEVRAllocatorPresenter::GetImageFromMixer()
 
         if (FAILED(GetFreeSample(&pSample))) {
             if (m_bHookedReceive && m_nRenderState != Started && HasNativeSamples()) {
-                MarkNativeSamplesProcessed(MAXLONGLONG);
+                WakeNativeSampleReceivers();
             }
             break;
         }
@@ -1232,9 +1232,9 @@ bool CEVRAllocatorPresenter::GetImageFromMixer()
             if (m_bHookedReceive && HasNativeSamples()) {
                 if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
                     m_bPendingRenegotiate = true;
-                    MarkNativeSamplesProcessed(MAXLONGLONG);
+                    WakeNativeSampleReceivers();
                 } else if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT || hr == MF_E_TRANSFORM_TYPE_NOT_SET) {
-                    MarkNativeSamplesProcessed(MAXLONGLONG);
+                    WakeNativeSampleReceivers();
                 } else {
                     // A fatal mixer error must also wake the input's Receive.
                     m_bNativeReadFailed = true;
@@ -1279,8 +1279,9 @@ bool CEVRAllocatorPresenter::GetImageFromMixer()
             }
             // Poll completion on later mixer iterations so decode, processing
             // and presentation can overlap. The media samples stay reserved.
-            m_NativeReads.AddTail({completion, nsSampleTime, GetTickCount64()});
-            pSample->SetUINT32(MFSampleExtension_Discontinuity, MarkNativeSamplesProcessed(nsSampleTime));
+            const UINT64 readId = ++m_nNextNativeReadId;
+            m_NativeReads.AddTail({completion, readId, GetTickCount64()});
+            pSample->SetUINT32(MFSampleExtension_Discontinuity, MarkNativeSamplesProcessed(nsSampleTime, readId));
         }
         REFERENCE_TIME nsDuration;
         pSample->GetSampleDuration(&nsDuration);
