@@ -1577,13 +1577,13 @@ BOOL CMainFrame::PreTranslateMessage(MSG* pMsg)
     return __super::PreTranslateMessage(pMsg);
 }
 
-void CMainFrame::ApplyVideoFrameMode(UINT nVideoFrameID)
+void CMainFrame::ApplyVideoFrameMode(UINT nVideoFrameID, bool bUpdateWindow /*= true*/)
 {
     StopInteractiveVideoZoomAnimation();
     AfxGetAppSettings().iDefaultVideoSize = nVideoFrameID - ID_VIEW_VF_HALF;
     m_geometry.m_ZoomX = m_geometry.m_ZoomY = 1;
     m_geometry.m_PosX = m_geometry.m_PosY = 0.5;
-    if (GetLoadState() == MLS::LOADED && !m_fAudioOnly) {
+    if (bUpdateWindow && GetLoadState() == MLS::LOADED && !m_fAudioOnly) {
         m_geometry.OnViewDefaultVideoFrame(nVideoFrameID);
     }
 }
@@ -1638,15 +1638,22 @@ void CMainFrame::ToggleFullscreenWithVideoFrame(UINT nVideoFrameID)
         m_nFullscreenVideoFrameID = nVideoFrameID;
         m_bFullscreenVideoFrameOverride = true;
 
+        ApplyVideoFrameMode(nVideoFrameID, false);
         ToggleFullscreen(true, false);
-        ApplyVideoFrameMode(nVideoFrameID);
     } else {
+        const UINT curModeID = ID_VIEW_VF_HALF + AfxGetAppSettings().iDefaultVideoSize;
+        if (nVideoFrameID != curModeID) {
+            m_nFullscreenVideoFrameID = nVideoFrameID;
+            m_bFullscreenVideoFrameOverride = true;
+            ApplyVideoFrameMode(nVideoFrameID, true);
+            return;
+        }
+
         // Restore "Fit frame" mode and the original window position.
         m_bFullscreenVideoFrameOverride = false;
-        ApplyVideoFrameMode(ID_VIEW_VF_FROMINSIDE);
+        ApplyVideoFrameMode(ID_VIEW_VF_FROMINSIDE, false);
 
         ToggleFullscreen(true, false);
-        RestoreVideoOpenWindowRect();
     }
 }
 
@@ -4733,7 +4740,7 @@ LRESULT CMainFrame::OnFilePostOpenmedia(WPARAM wParam, LPARAM lParam)
         OnViewFullscreen();
     }
     if (IsFullScreenMode() && m_bFullscreenVideoFrameOverride) {
-        ApplyVideoFrameMode(m_nFullscreenVideoFrameID);
+        ApplyVideoFrameMode(m_nFullscreenVideoFrameID, false);
     }
 
     // Add temporary flag to allow EC_VIDEO_SIZE_CHANGED event to stabilize window size
@@ -9526,7 +9533,7 @@ void CMainFrame::ToggleFullscreen(bool fToNearest, bool fSwitchScreenResWhenHasT
         }
         if (!m_fFullScreen && m_bFullscreenVideoFrameOverride) {
             m_bFullscreenVideoFrameOverride = false;
-            ApplyVideoFrameMode(ID_VIEW_VF_FROMINSIDE);
+            ApplyVideoFrameMode(ID_VIEW_VF_FROMINSIDE, false);
         }
         MoveVideoWindow();
 
@@ -9534,6 +9541,7 @@ void CMainFrame::ToggleFullscreen(bool fToNearest, bool fSwitchScreenResWhenHasT
             m_controls.UpdateToolbarsVisibility();
         }
     } else {
+        bool bUseSavedOpenRect = false;
         m_fFullScreen = !m_fFullScreen;
         s.fLastFullScreen = m_fFullScreen;
 
@@ -9584,7 +9592,13 @@ void CMainFrame::ToggleFullscreen(bool fToNearest, bool fSwitchScreenResWhenHasT
                 SetDispMode(s.strFullScreenMonitorID, s.autoChangeFSMode.modes[0].dm, s.fAudioTimeShift ? s.iAudioTimeShift : 0); // Restore default time shift
             }
 
-            windowRect = m_lastWindowRect;
+            if (m_bFullscreenVideoFrameOverride) {
+                m_bFullscreenVideoFrameOverride = false;
+                ApplyVideoFrameMode(ID_VIEW_VF_FROMINSIDE, false);
+            }
+            bUseSavedOpenRect = m_bVideoOpenWindowRectValid && !m_videoOpenWindowRect.IsRectEmpty();
+            windowRect = bUseSavedOpenRect ? m_videoOpenWindowRect : m_lastWindowRect;
+            m_bVideoOpenWindowRectValid = false;
             if (!monitors.IsOnScreen(windowRect)) {
                 currentMonitor.CenterRectToMonitor(windowRect, TRUE);
             }
@@ -9617,14 +9631,16 @@ void CMainFrame::ToggleFullscreen(bool fToNearest, bool fSwitchScreenResWhenHasT
 
         bool bZoomVideoWindow = false;
         if (m_bNeedZoomAfterFullscreenExit && !m_fFullScreen) {
-            bZoomVideoWindow = s.fRememberZoomLevel;
+            bZoomVideoWindow = !bUseSavedOpenRect && s.fRememberZoomLevel;
             m_bNeedZoomAfterFullscreenExit = false;
         }
 
-        ModifyStyle(dwRemove, dwAdd, SWP_NOZORDER);
+        const bool bDeferRedraw = !(s.iFullscreenDelay > 0 && IsWindows8OrGreater());
+        const UINT redrawFlag = bDeferRedraw ? SWP_NOREDRAW : 0;
+        ModifyStyle(dwRemove, dwAdd, SWP_NOZORDER | redrawFlag);
         restoringWindowRect = true; //do not adjust for DPI if moving to a monitor with a different DPI
         SetWindowPos(pInsertAfter, windowRect.left, windowRect.top, windowRect.Width(), windowRect.Height(),
-            SWP_NOSENDCHANGING | SWP_FRAMECHANGED);
+            SWP_NOSENDCHANGING | SWP_FRAMECHANGED | redrawFlag);
         restoringWindowRect = false;
 
         // If MPC-HC wasn't previously set "on top" by an external tool,
@@ -9641,12 +9657,9 @@ void CMainFrame::ToggleFullscreen(bool fToNearest, bool fSwitchScreenResWhenHasT
         if (bZoomVideoWindow) {
             ZoomVideoWindow();
         }
-        if (!m_fFullScreen && m_bFullscreenVideoFrameOverride) {
-            m_bFullscreenVideoFrameOverride = false;
-            ApplyVideoFrameMode(ID_VIEW_VF_FROMINSIDE);
-            RestoreVideoOpenWindowRect();
-        } else {
-            MoveVideoWindow();
+        MoveVideoWindow();
+        if (bDeferRedraw) {
+            RedrawWindow(nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
         }
     }
 
@@ -10359,6 +10372,12 @@ void CMainFrame::MoveVideoWindow(bool fShowStats/* = false*/, bool bSetStoppedVi
         windowRect.top -= nCompensateForMenubar;
         windowRect.bottom -= nCompensateForMenubar;
 
+        if (HasDedicatedFSVideoWindow()) {
+            m_pDedicatedFSVideoWnd->SetVideoRect(&windowRect);
+        } else {
+            m_wndView.SetVideoRect(&windowRect);
+        }
+
         if (fs != -1) {
             if (m_graph.m_pCAP) {
                 m_graph.m_pCAP->SetPosition(windowRect, videoRect);
@@ -10377,12 +10396,6 @@ void CMainFrame::MoveVideoWindow(bool fShowStats/* = false*/, bool bSetStoppedVi
                     m_graph.m_pMFVDC->SetVideoPosition(nullptr, &windowRect);
                 }
             }
-        }
-
-        if (HasDedicatedFSVideoWindow()) {
-            m_pDedicatedFSVideoWnd->SetVideoRect(&windowRect);
-        } else {
-            m_wndView.SetVideoRect(&windowRect);
         }
 
         // the bitmap OSD is sized to the renderer's window, which can change without a WM_SIZE of the view

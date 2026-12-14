@@ -264,7 +264,7 @@ private:
     bool m_bFullscreenVideoFrameOverride = false;
 
     void ToggleFullscreenWithVideoFrame(UINT nVideoFrameID);
-    void ApplyVideoFrameMode(UINT nVideoFrameID);
+    void ApplyVideoFrameMode(UINT nVideoFrameID, bool bUpdateWindow = true);
     void SaveVideoOpenWindowRect();
     void RestoreVideoOpenWindowRect();
 

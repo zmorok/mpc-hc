@@ -153,31 +153,41 @@ STDMETHODIMP_(SIZE) CSubPicAllocatorPresenterImpl::GetVideoSize(bool bCorrectAR)
 
 STDMETHODIMP_(void) CSubPicAllocatorPresenterImpl::SetPosition(RECT w, RECT v)
 {
-    bool bWindowPosChanged = !!(m_windowRect != w);
-    bool bWindowSizeChanged = !!(m_windowRect.Size() != CRect(w).Size());
-    bool bVideoRectChanged = !!(m_videoRect != v);
+    bool bWindowPosChanged = false;
+    bool bWindowSizeChanged = false;
+    bool bVideoRectChanged = false;
+    CRect windowRect;
+    CRect videoRect;
+    {
+        CAutoLock cPosLock(&m_csPosition);
+        bWindowPosChanged = !!(m_windowRect != w);
+        bWindowSizeChanged = !!(m_windowRect.Size() != CRect(w).Size());
+        bVideoRectChanged = !!(m_videoRect != v);
 
-    m_windowRect = w;
-    m_videoRect = v;
+        m_windowRect = w;
+        m_videoRect = v;
+        windowRect = m_windowRect;
+        videoRect = m_videoRect;
+    }
 
     if (m_pAllocator && (bWindowPosChanged || bWindowSizeChanged || bVideoRectChanged)) {
-        if (m_windowRect.Width() != m_curSubtitleTextureSize.cx || m_windowRect.Height() != m_curSubtitleTextureSize.cy) {
+        if (windowRect.Width() != m_curSubtitleTextureSize.cx || windowRect.Height() != m_curSubtitleTextureSize.cy) {
             int maxpixels = m_maxSubtitleTextureSize.cx * m_maxSubtitleTextureSize.cy;
-            if (m_windowRect.Width() * m_windowRect.Height() <= maxpixels) {
+            if (windowRect.Width() * windowRect.Height() <= maxpixels) {
                 // use window size
-                m_curSubtitleTextureSize = CSize(m_windowRect.Width(), m_windowRect.Height());
+                m_curSubtitleTextureSize = CSize(windowRect.Width(), windowRect.Height());
             } else {
                 bool correct_ar = false;
-                if (m_maxSubtitleTextureSize.cx == 2560 && m_windowRect.Width() >= 3800 && m_windowRect.Width() <= 4096) { // not 3840, to handle a maximized window as well
-                    m_curSubtitleTextureSize = CSize(m_windowRect.Width() / 2, m_windowRect.Height() / 2);
+                if (m_maxSubtitleTextureSize.cx == 2560 && windowRect.Width() >= 3800 && windowRect.Width() <= 4096) { // not 3840, to handle a maximized window as well
+                    m_curSubtitleTextureSize = CSize(windowRect.Width() / 2, windowRect.Height() / 2);
                 } else {
                     m_curSubtitleTextureSize = CSize(m_maxSubtitleTextureSize.cx, m_maxSubtitleTextureSize.cy);
                     correct_ar = true;
                 }
 
                 if (correct_ar) {
-                    double new_w = sqrt((uint64_t)m_curSubtitleTextureSize.cx * m_curSubtitleTextureSize.cy * m_windowRect.Width()  / m_windowRect.Height());
-                    double new_h = sqrt((uint64_t)m_curSubtitleTextureSize.cx * m_curSubtitleTextureSize.cy * m_windowRect.Height() / m_windowRect.Width());
+                    double new_w = sqrt((uint64_t)m_curSubtitleTextureSize.cx * m_curSubtitleTextureSize.cy * windowRect.Width()  / windowRect.Height());
+                    double new_h = sqrt((uint64_t)m_curSubtitleTextureSize.cx * m_curSubtitleTextureSize.cy * windowRect.Height() / windowRect.Width());
                     m_curSubtitleTextureSize.cx = lround(new_w);
                     m_curSubtitleTextureSize.cy = lround(new_h);
                 }
@@ -185,8 +195,8 @@ STDMETHODIMP_(void) CSubPicAllocatorPresenterImpl::SetPosition(RECT w, RECT v)
         }
 
         m_pAllocator->SetMaxTextureSize(m_curSubtitleTextureSize);
-        m_pAllocator->SetCurSize(m_windowRect.Size());
-        m_pAllocator->SetCurVidRect(m_videoRect);
+        m_pAllocator->SetCurSize(windowRect.Size());
+        m_pAllocator->SetCurVidRect(videoRect);
 
         if (m_pSubPicQueue) {
             m_pSubPicQueue->Invalidate();
@@ -446,6 +456,7 @@ STDMETHODIMP CSubPicAllocatorPresenterImpl::GetRect(LPCSTR field, RECT* value)
 {
     CheckPointer(value, E_POINTER);
     if (!strcmp(field, "videoOutputRect") || !strcmp(field, "subtitleTargetRect")) {
+        CAutoLock cPosLock(&m_csPosition);
         if (m_videoRect.IsRectEmpty()) {
             *value = m_windowRect;
         } else {

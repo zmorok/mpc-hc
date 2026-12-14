@@ -1466,7 +1466,8 @@ STDMETHODIMP CEVRAllocatorPresenter::GetVideoPosition(MFVideoNormalizedRect* pnr
     }
 
     if (prcDest) {
-        memcpy(prcDest, &m_videoRect, sizeof(m_videoRect));     //GetClientRect (m_hWnd, prcDest);
+        CAutoLock cPosLock(&m_csPosition);
+        *prcDest = m_videoRect;
     }
 
     return S_OK;
@@ -1523,8 +1524,13 @@ STDMETHODIMP CEVRAllocatorPresenter::GetCurrentImage(BITMAPINFOHEADER *pBih, BYT
     CheckPointer(m_pD3DDevEx, E_ABORT);
 
     HRESULT hr = S_OK;
-    const unsigned width  = m_windowRect.Width();
-    const unsigned height = m_windowRect.Height();
+    CRect windowRect;
+    {
+        CAutoLock cPosLock(&m_csPosition);
+        windowRect = m_windowRect;
+    }
+    const unsigned width  = windowRect.Width();
+    const unsigned height = windowRect.Height();
     const unsigned len = width * height * 4;
 
     memset(pBih, 0, sizeof(BITMAPINFOHEADER));
@@ -1545,7 +1551,7 @@ STDMETHODIMP CEVRAllocatorPresenter::GetCurrentImage(BITMAPINFOHEADER *pBih, BYT
     D3DLOCKED_RECT r;
     if (FAILED(hr = m_pD3DDevEx->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &pBackBuffer))
             || FAILED(hr = m_pD3DDevEx->CreateRenderTarget(width, height, D3DFMT_X8R8G8B8, D3DMULTISAMPLE_NONE, 0, TRUE, &pDestSurface, nullptr))
-            || (FAILED(hr = m_pD3DDevEx->StretchRect(pBackBuffer, m_windowRect, pDestSurface, nullptr, D3DTEXF_NONE)))
+            || (FAILED(hr = m_pD3DDevEx->StretchRect(pBackBuffer, windowRect, pDestSurface, nullptr, D3DTEXF_NONE)))
             || (FAILED(hr = pDestSurface->LockRect(&r, nullptr, D3DLOCK_READONLY)))) {
         CString Error = GetWindowsErrorMessage(hr, nullptr);
         TRACE_EVR(L"CEVRAllocatorPresenter::GetCurrentImage failed : %s", S_OK == hr ? L"S_OK" : Error.GetBuffer());

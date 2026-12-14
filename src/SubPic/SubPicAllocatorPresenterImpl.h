@@ -46,6 +46,7 @@ protected:
     CSize m_curSubtitleTextureSize;
     CSize m_nativeVideoSize, m_aspectRatio;
     CRect m_videoRect, m_windowRect;
+    mutable CCritSec m_csPosition;
 	bool  m_bOtherTransform = false;
 
 	REFERENCE_TIME m_rtNow = 0;
@@ -106,7 +107,11 @@ public:
     STDMETHODIMP SetPixelShader(LPCSTR pSrcData, LPCSTR pTarget) { return E_NOTIMPL; }
     STDMETHODIMP_(bool) ResetDevice() { return false; }
     STDMETHODIMP_(bool) DisplayChange() { return false; }
-    STDMETHODIMP_(void) GetPosition(RECT* windowRect, RECT* videoRect) { *windowRect = m_windowRect; *videoRect = m_videoRect; }
+    STDMETHODIMP_(void) GetPosition(RECT* windowRect, RECT* videoRect) {
+        CAutoLock cPosLock(&m_csPosition);
+        *windowRect = m_windowRect;
+        *videoRect = m_videoRect;
+    }
     STDMETHODIMP_(void) SetVideoMediaType(CMediaType input) { m_inputMediaType = input; }
 
     // ISubPicAllocatorPresenter2

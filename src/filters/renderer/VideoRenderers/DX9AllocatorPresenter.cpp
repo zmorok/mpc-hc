@@ -1273,7 +1273,14 @@ STDMETHODIMP_(bool) CDX9AllocatorPresenter::Paint(bool bAll)
     LONGLONG StartPaint = rd->GetPerfCounter();
     CAutoLock cRenderLock(&m_RenderLock);
 
-    if (m_windowRect.right <= m_windowRect.left || m_windowRect.bottom <= m_windowRect.top
+    CRect windowRect, videoRect;
+    {
+        CAutoLock cPosLock(&m_csPosition);
+        windowRect = m_windowRect;
+        videoRect = m_videoRect;
+    }
+
+    if (windowRect.right <= windowRect.left || windowRect.bottom <= windowRect.top
             || m_nativeVideoSize.cx <= 0 || m_nativeVideoSize.cy <= 0
             || !m_pVideoSurface[m_nCurSurface]) {
         if (m_OrderedPaint) {
@@ -1299,9 +1306,9 @@ STDMETHODIMP_(bool) CDX9AllocatorPresenter::Paint(bool bAll)
     hr = m_pD3DDev->Clear(0, nullptr, D3DCLEAR_TARGET, 0, 1.0f, 0);
 
     CRect rSrcVid(CPoint(0, 0), GetVisibleVideoSize());
-    CRect rDstVid(m_videoRect);
+    CRect rDstVid(videoRect);
 
-    CRect rSrcPri(CPoint(0, 0), m_windowRect.Size());
+    CRect rSrcPri(CPoint(0, 0), windowRect.Size());
     CRect rDstPri(rSrcPri);
 
     // Without a current frame the video surface holds nothing valid (uninitialized before the
@@ -1449,11 +1456,15 @@ STDMETHODIMP_(bool) CDX9AllocatorPresenter::Paint(bool bAll)
         m_pD3DDev->CreateQuery(D3DQUERYTYPE_EVENT, &pEventQueryFlushAfterVSync);
 
         LONGLONG llPerf = rd->GetPerfCounter();
-        CRect presentationSrcRect(rDstPri), presentationDestRect(m_windowRect);
-        // PresentEx() / Present() performs the clipping
-        // TODO: fix the race and uncomment the assert
-        //ASSERT(presentationSrcRect.Size() == presentationDestRect.Size());
-        if (m_pD3DDevEx) {
+        CRect presentationSrcRect(rDstPri), presentationDestRect(windowRect);
+        bool bPositionChangedDuringPaint = false;
+        {
+            CAutoLock cPosLock(&m_csPosition);
+            bPositionChangedDuringPaint = (m_windowRect != windowRect || m_videoRect != videoRect);
+        }
+        if (bPositionChangedDuringPaint) {
+            hr = S_OK;
+        } else if (m_pD3DDevEx) {
             if (m_bIsFullscreen) {
                 hr = m_pD3DDevEx->PresentEx(nullptr, nullptr, nullptr, nullptr, 0);
             } else {
@@ -1698,7 +1709,12 @@ void CDX9AllocatorPresenter::InitStats()
 {
     ASSERT(m_pD3DDev);
     static LONG currentHeight = 0;
-    int newHeight = lround(FONT_HEIGHT * (double(m_windowRect.Width()) / REFERENCE_WIDTH));
+    CRect windowRect;
+    {
+        CAutoLock cPosLock(&m_csPosition);
+        windowRect = m_windowRect;
+    }
+    int newHeight = lround(FONT_HEIGHT * (double(windowRect.Width()) / REFERENCE_WIDTH));
 
     if (m_pD3DXCreateFont && (!m_pFont || currentHeight != newHeight)) {
         m_pFont = nullptr;
@@ -1741,7 +1757,12 @@ void CDX9AllocatorPresenter::DrawStats()
     }
 
     InitStats();
-    const float textScale = float(m_windowRect.Width()) / REFERENCE_WIDTH;
+    CRect windowRect;
+    {
+        CAutoLock cPosLock(&m_csPosition);
+        windowRect = m_windowRect;
+    }
+    const float textScale = float(windowRect.Width()) / REFERENCE_WIDTH;
     const int lineHeight = lround((FONT_HEIGHT + TEXT_PADDING) * textScale);
 
     if (m_pFont && m_pSprite) {
@@ -2054,8 +2075,8 @@ void CDX9AllocatorPresenter::DrawStats()
         D3DXVECTOR2 points[NB_JITTER];
         const float graphWidth = GRAPH_WIDTH * textScale;
         const float graphHeight = GRAPH_HEIGHT * textScale;
-        const float topLeftX = m_windowRect.Width() - (graphWidth + lineHeight);
-        const float topLeftY = m_windowRect.Height() - (graphHeight + lineHeight);
+        const float topLeftX = windowRect.Width() - (graphWidth + lineHeight);
+        const float topLeftY = windowRect.Height() - (graphHeight + lineHeight);
         const float gridStepY = graphHeight / 24.0f;
         const float gridStepX = graphWidth / NB_JITTER;
 

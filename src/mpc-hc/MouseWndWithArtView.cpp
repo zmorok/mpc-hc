@@ -178,7 +178,9 @@ BOOL CMouseWndWithArtView::OnEraseBkgnd(CDC* pDC)
 
 void CMouseWndWithArtView::SetVideoRect(const CRect& r)
 {
-    m_vrect = r;
+    if (m_vrect != r || r.IsRectEmpty()) {
+        m_vrect = r;
 
-    Invalidate();
+        Invalidate();
+    }
 }
