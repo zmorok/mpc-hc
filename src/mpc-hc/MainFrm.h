@@ -256,6 +256,7 @@ private:
     // windowing
 
     bool m_bDelaySetOutputRect;
+    bool m_bInSizeMove = false;
 
     CRect m_lastWindowRect;
     CRect m_videoOpenWindowRect;
@@ -755,7 +756,13 @@ protected:
     double m_dInteractiveVideoBaseWidth = 0.0;
     double m_dInteractiveVideoBaseHeight = 0.0;
     bool m_bInteractiveVideoZoomAnimating = false;
-    ULONGLONG m_interactiveVideoZoomLastTick = 0;
+    LARGE_INTEGER m_interactiveVideoZoomLastQpc = {};
+    LARGE_INTEGER m_interactiveVideoZoomQpcFreq = {};
+    bool m_bInteractiveZoomTimerPeriodActive = false;
+    double m_dInteractiveVideoZoomAnchorX = 0.5;
+    double m_dInteractiveVideoZoomAnchorY = 0.5;
+    double m_dInteractiveVideoZoomCursorX = 0.0;
+    double m_dInteractiveVideoZoomCursorY = 0.0;
     double m_dInteractiveVideoZoomTarget = 1.0;
     double m_dInteractiveVideoLeft = 0.0;
     double m_dInteractiveVideoTop = 0.0;
@@ -858,6 +865,7 @@ public:
     ULONGLONG m_seekResumeStarted = 0;
     ULONGLONG m_playbackStateSerial = 0;
     bool IsSeekResumePending() const { return m_bResumeAfterSeek; }
+    bool IsInSizeMove() const { return m_bInSizeMove; }
     bool NeedsEVRStopAfterEos() const;
     ULONGLONG lastSeekStart;
     ULONGLONG lastSeekFinish;

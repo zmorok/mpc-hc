@@ -1246,6 +1246,21 @@ void CDX9AllocatorPresenter::UpdateAlphaBitmap()
     }
 }
 
+STDMETHODIMP_(void) CDX9AllocatorPresenter::SetPositionInteractive(RECT w, RECT v, bool bDeferHeavy)
+{
+    bool bWindowPosChanged = false;
+    bool bVideoRectChanged = false;
+    UpdatePositionGeometry(w, v, bDeferHeavy, bWindowPosChanged, bVideoRectChanged);
+
+    if (bWindowPosChanged || bVideoRectChanged || m_bOtherTransform) {
+        if (bDeferHeavy && IsRendering() && m_bPainting.load(std::memory_order_acquire)) {
+            return;
+        }
+        Paint(false);
+        m_bOtherTransform = false;
+    }
+}
+
 STDMETHODIMP_(bool) CDX9AllocatorPresenter::Paint(bool bAll)
 {
     if (m_bPendingResetDevice) {
@@ -1272,6 +1287,15 @@ STDMETHODIMP_(bool) CDX9AllocatorPresenter::Paint(bool bAll)
 
     LONGLONG StartPaint = rd->GetPerfCounter();
     CAutoLock cRenderLock(&m_RenderLock);
+    struct PaintingScope {
+        std::atomic<bool>& flag;
+        explicit PaintingScope(std::atomic<bool>& f) : flag(f) {
+            flag.store(true, std::memory_order_release);
+        }
+        ~PaintingScope() {
+            flag.store(false, std::memory_order_release);
+        }
+    } paintingScope(m_bPainting);
 
     CRect windowRect, videoRect;
     {
@@ -1293,106 +1317,112 @@ STDMETHODIMP_(bool) CDX9AllocatorPresenter::Paint(bool bAll)
         return false;
     }
 
-    HRESULT hr;
+    auto renderFrameToBackBuffer = [&](const CRect& curWindowRect, const CRect& curVideoRect, CRect& outDstPri, bool bFirstPass) -> HRESULT {
+        m_pD3DDev->BeginScene();
 
-    m_pD3DDev->BeginScene();
+        CComPtr<IDirect3DSurface9> pBackBuffer;
+        m_pD3DDev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &pBackBuffer);
+        // FIXME: GetBackBuffer can fail, check return value and reset device
 
-    CComPtr<IDirect3DSurface9> pBackBuffer;
-    m_pD3DDev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &pBackBuffer);
-    // FIXME: GetBackBuffer can fail, check return value and reset device
+        // Clear the backbuffer
+        m_pD3DDev->SetRenderTarget(0, pBackBuffer);
+        HRESULT renderHr = m_pD3DDev->Clear(0, nullptr, D3DCLEAR_TARGET, 0, 1.0f, 0);
 
-    // Clear the backbuffer
-    m_pD3DDev->SetRenderTarget(0, pBackBuffer);
-    hr = m_pD3DDev->Clear(0, nullptr, D3DCLEAR_TARGET, 0, 1.0f, 0);
+        CRect rSrcVid(CPoint(0, 0), GetVisibleVideoSize());
+        CRect rDstVid(curVideoRect);
 
-    CRect rSrcVid(CPoint(0, 0), GetVisibleVideoSize());
-    CRect rDstVid(videoRect);
+        outDstPri = CRect(CPoint(0, 0), curWindowRect.Size());
+        CRect rDstPri(outDstPri);
 
-    CRect rSrcPri(CPoint(0, 0), windowRect.Size());
-    CRect rDstPri(rSrcPri);
+        // Without a current frame the video surface holds nothing valid (uninitialized before the
+        // first sample, the last frame before a stop or flush after that), so only the cleared back
+        // buffer is shown until the next frame is presented.
+        const bool bHasFrame = HasCurrentFrame();
 
-    // Without a current frame the video surface holds nothing valid (uninitialized before the
-    // first sample, the last frame before a stop or flush after that), so only the cleared back
-    // buffer is shown until the next frame is presented.
-    const bool bHasFrame = HasCurrentFrame();
+        // Render the current video frame
+        renderHr = bHasFrame ? RenderVideo(pBackBuffer, rSrcVid, rDstVid) : S_OK;
 
-    // Render the current video frame
-    hr = bHasFrame ? RenderVideo(pBackBuffer, rSrcVid, rDstVid) : S_OK;
+        if (FAILED(renderHr)) {
+            if (m_RenderingPath == RENDERING_PATH_STRETCHRECT) {
+                // Support ffdshow queueing
+                // m_pD3DDev->StretchRect may fail if ffdshow is using queue output samples.
+                // Here we don't want to show the black buffer.
+                m_pD3DDev->EndScene();
+                return renderHr;
+            }
+        }
 
-    if (FAILED(hr)) {
-        if (m_RenderingPath == RENDERING_PATH_STRETCHRECT) {
-            // Support ffdshow queueing
-            // m_pD3DDev->StretchRect may fail if ffdshow is using queue output samples.
-            // Here we don't want to show the black buffer.
-            if (m_OrderedPaint) {
-                --m_OrderedPaint;
-            } else {
-                //TRACE(_T("UNORDERED PAINT!!!!!!\n"));
+        if (!m_bIsPreview) {
+            // paint the text on the backbuffer
+            if (bHasFrame) {
+                AlphaBltSubPic(rDstPri, rDstVid);
             }
 
-            return false;
-        }
-    }
-
-    if (!m_bIsPreview) {
-        // paint the text on the backbuffer
-        if (bHasFrame) {
-            AlphaBltSubPic(rDstPri, rDstVid);
-        }
-
-        // Casimir666 : show OSD
-        if (m_VMR9AlphaBitmap.dwFlags & VMRBITMAP_UPDATE) {
-            CAutoLock BitMapLock(&m_VMR9AlphaBitmapLock);
-            CRect rcSrc(m_VMR9AlphaBitmap.rSrc);
-            m_pOSDTexture = nullptr;
-            m_pOSDSurface = nullptr;
-            if ((m_VMR9AlphaBitmap.dwFlags & VMRBITMAP_DISABLE) == 0 && (BYTE*)m_VMR9AlphaBitmapData) {
-                if ((m_pD3DXLoadSurfaceFromMemory != nullptr) &&
-                    SUCCEEDED(hr = m_pD3DDev->CreateTexture(rcSrc.Width(), rcSrc.Height(), 1,
-                        D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8,
-                        D3DPOOL_DEFAULT, &m_pOSDTexture, nullptr))) {
-                    if (SUCCEEDED(hr = m_pOSDTexture->GetSurfaceLevel(0, &m_pOSDSurface))) {
-                        hr = m_pD3DXLoadSurfaceFromMemory(m_pOSDSurface,
-                            nullptr,
-                            nullptr,
-                            (BYTE*)m_VMR9AlphaBitmapData,
-                            D3DFMT_A8R8G8B8,
-                            m_VMR9AlphaBitmapWidthBytes,
-                            nullptr,
-                            &m_VMR9AlphaBitmapRect,
-                            D3DX_FILTER_NONE,
-                            m_VMR9AlphaBitmap.clrSrcKey);
-                    }
-                    if (FAILED(hr)) {
-                        m_pOSDTexture = nullptr;
-                        m_pOSDSurface = nullptr;
+            // Casimir666 : show OSD
+            if (bFirstPass && (m_VMR9AlphaBitmap.dwFlags & VMRBITMAP_UPDATE)) {
+                CAutoLock BitMapLock(&m_VMR9AlphaBitmapLock);
+                CRect rcSrc(m_VMR9AlphaBitmap.rSrc);
+                m_pOSDTexture = nullptr;
+                m_pOSDSurface = nullptr;
+                if ((m_VMR9AlphaBitmap.dwFlags & VMRBITMAP_DISABLE) == 0 && (BYTE*)m_VMR9AlphaBitmapData) {
+                    if ((m_pD3DXLoadSurfaceFromMemory != nullptr) &&
+                        SUCCEEDED(renderHr = m_pD3DDev->CreateTexture(rcSrc.Width(), rcSrc.Height(), 1,
+                            D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8,
+                            D3DPOOL_DEFAULT, &m_pOSDTexture, nullptr))) {
+                        if (SUCCEEDED(renderHr = m_pOSDTexture->GetSurfaceLevel(0, &m_pOSDSurface))) {
+                            renderHr = m_pD3DXLoadSurfaceFromMemory(m_pOSDSurface,
+                                nullptr,
+                                nullptr,
+                                (BYTE*)m_VMR9AlphaBitmapData,
+                                D3DFMT_A8R8G8B8,
+                                m_VMR9AlphaBitmapWidthBytes,
+                                nullptr,
+                                &m_VMR9AlphaBitmapRect,
+                                D3DX_FILTER_NONE,
+                                m_VMR9AlphaBitmap.clrSrcKey);
+                        }
+                        if (FAILED(renderHr)) {
+                            m_pOSDTexture = nullptr;
+                            m_pOSDSurface = nullptr;
+                        }
                     }
                 }
+                m_VMR9AlphaBitmap.dwFlags ^= VMRBITMAP_UPDATE;
             }
-            m_VMR9AlphaBitmap.dwFlags ^= VMRBITMAP_UPDATE;
 
+            if (m_bAlphaBitmapEnable && m_pAlphaBitmapTexture) {
+                CRect rcDst(rDstPri);
+                AlphaBlt(rDstPri, rcDst, m_pAlphaBitmapTexture);
+            }
+
+            if (bFirstPass && rd->m_bResetStats) {
+                ResetStats();
+                rd->m_bResetStats = false;
+            }
+
+            if (rd->m_iDisplayStats) {
+                DrawStats();
+            }
+
+            if (m_pOSDTexture) {
+                AlphaBlt(rDstPri, rDstPri, m_pOSDTexture);
+            }
         }
 
-        if (m_bAlphaBitmapEnable && m_pAlphaBitmapTexture) {
-            CRect rcDst(rSrcPri);
-            AlphaBlt(rSrcPri, rcDst, m_pAlphaBitmapTexture);
-        }
+        m_pD3DDev->EndScene();
+        return S_OK;
+    };
 
-        if (rd->m_bResetStats) {
-            ResetStats();
-            rd->m_bResetStats = false;
+    CRect rDstPri;
+    HRESULT hr = renderFrameToBackBuffer(windowRect, videoRect, rDstPri, true);
+    if (FAILED(hr)) {
+        if (m_OrderedPaint) {
+            --m_OrderedPaint;
+        } else {
+            //TRACE(_T("UNORDERED PAINT!!!!!!\n"));
         }
-
-        if (rd->m_iDisplayStats) {
-            DrawStats();
-        }
-
-        if (m_pOSDTexture) {
-            AlphaBlt(rSrcPri, rDstPri, m_pOSDTexture);
-        }
+        return false;
     }
-
-    m_pD3DDev->EndScene();
 
     BOOL bCompositionEnabled = m_bCompositionEnabled;
 
@@ -1461,20 +1491,40 @@ STDMETHODIMP_(bool) CDX9AllocatorPresenter::Paint(bool bAll)
         {
             CAutoLock cPosLock(&m_csPosition);
             bPositionChangedDuringPaint = (m_windowRect != windowRect || m_videoRect != videoRect);
-        }
-        if (bPositionChangedDuringPaint) {
-            hr = S_OK;
-        } else if (m_pD3DDevEx) {
-            if (m_bIsFullscreen) {
-                hr = m_pD3DDevEx->PresentEx(nullptr, nullptr, nullptr, nullptr, 0);
-            } else {
-                hr = m_pD3DDevEx->PresentEx(presentationSrcRect, presentationDestRect, nullptr, nullptr, 0);
+            if (bPositionChangedDuringPaint) {
+                windowRect = m_windowRect;
+                videoRect = m_videoRect;
             }
-        } else {
-            if (m_bIsFullscreen) {
-                hr = m_pD3DDev->Present(nullptr, nullptr, nullptr, nullptr);
+        }
+        bool bSkipPresent = false;
+        if (bPositionChangedDuringPaint) {
+            if (windowRect.right <= windowRect.left || windowRect.bottom <= windowRect.top) {
+                bSkipPresent = true;
+                hr = S_OK;
             } else {
-                hr = m_pD3DDev->Present(presentationSrcRect, presentationDestRect, nullptr, nullptr);
+                hr = renderFrameToBackBuffer(windowRect, videoRect, rDstPri, false);
+                if (FAILED(hr)) {
+                    bSkipPresent = true;
+                    hr = S_OK;
+                } else {
+                    presentationSrcRect = rDstPri;
+                    presentationDestRect = windowRect;
+                }
+            }
+        }
+        if (!bSkipPresent) {
+            if (m_pD3DDevEx) {
+                if (m_bIsFullscreen) {
+                    hr = m_pD3DDevEx->PresentEx(nullptr, nullptr, nullptr, nullptr, 0);
+                } else {
+                    hr = m_pD3DDevEx->PresentEx(presentationSrcRect, presentationDestRect, nullptr, nullptr, 0);
+                }
+            } else {
+                if (m_bIsFullscreen) {
+                    hr = m_pD3DDev->Present(nullptr, nullptr, nullptr, nullptr);
+                } else {
+                    hr = m_pD3DDev->Present(presentationSrcRect, presentationDestRect, nullptr, nullptr);
+                }
             }
         }
         // Issue an End event

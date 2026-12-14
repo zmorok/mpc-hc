@@ -22,6 +22,7 @@
 #pragma once
 
 #include "DX9RenderingEngine.h"
+#include <atomic>
 #include <evr9.h>
 
 #define VMRBITMAP_UPDATE    0x80000000
@@ -60,6 +61,7 @@ namespace DSObjects
         HRESULT(__stdcall* m_pDwmEnableComposition)(UINT uCompositionAction);
 
         CCritSec m_RenderLock;
+        std::atomic<bool> m_bPainting{false};
         CComPtr<IDirectDraw> m_pDirectDraw;
 
         HANDLE LockD3DDevice() {
@@ -306,6 +308,9 @@ namespace DSObjects
         STDMETHODIMP_(bool) IsRendering() {
             return m_bIsRendering;
         }
+
+        // ISubPicAllocatorPresenter3
+        STDMETHODIMP_(void) SetPositionInteractive(RECT w, RECT v, bool bDeferHeavy) override;
 
         // ID3DFullscreenControl
         STDMETHODIMP SetD3DFullscreen(bool fEnabled);

@@ -104,6 +104,7 @@
 #include <dvdevcod.h>
 #include <dvdmedia.h>
 #include <strsafe.h>
+#include <mmsystem.h>
 #include <VersionHelpersInternal.h>
 
 #include <initguid.h>
@@ -1087,6 +1088,7 @@ LRESULT CMainFrame::OnLAVPropPageCallback(WPARAM, LPARAM lParam)
 
 void CMainFrame::OnDestroy()
 {
+    StopInteractiveVideoZoomAnimation();
     CrashReporter::LogEvent(CrashEvent::Destroy);
     WTSUnRegisterSessionNotification();
     ShowTrayIcon(false);
@@ -1847,6 +1849,8 @@ void CMainFrame::OnMove(int x, int y)
 
 void CMainFrame::OnEnterSizeMove()
 {
+    m_bInSizeMove = true;
+    StopInteractiveVideoZoomAnimation();
     if (m_bWasSnapped) {
         VERIFY(GetCursorPos(&m_snapStartPoint));
         GetWindowRect(m_snapStartRect);
@@ -2160,6 +2164,11 @@ void CMainFrame::OnSizingSnapToScreen(UINT nSide, LPRECT lpRect, bool bCtrl /*= 
 
 void CMainFrame::OnExitSizeMove()
 {
+    if (m_bInSizeMove) {
+        m_bInSizeMove = false;
+        MoveVideoWindow();
+        m_api.UpdateThumbnailClip();
+    }
     if (m_wndView.Dragging()) {
         // HACK: windowed (not renderless) video renderers may not produce WM_MOUSEMOVE message here
         UpdateControlState(CMainFrame::UPDATE_CHILDVIEW_CURSOR_HACK);
@@ -9984,6 +9993,10 @@ void CMainFrame::StopInteractiveVideoZoomAnimation()
         KillTimer(TIMER_VIDEO_ZOOM_ANIMATION);
         m_bInteractiveVideoZoomAnimating = false;
     }
+    if (m_bInteractiveZoomTimerPeriodActive) {
+        timeEndPeriod(1);
+        m_bInteractiveZoomTimerPeriodActive = false;
+    }
 }
 
 void CMainFrame::OnInteractiveVideoZoomTimer()
@@ -9993,34 +10006,56 @@ void CMainFrame::OnInteractiveVideoZoomTimer()
         return;
     }
 
-    constexpr double referenceFrameMs = 16.0;
-    constexpr double referenceFrameFactor = 0.22;
-    constexpr double maxElapsedMs = 50.0;
-    const ULONGLONG currentTick = GetTickCount64();
-    const double elapsedMs = std::clamp(static_cast<double>(currentTick - m_interactiveVideoZoomLastTick),
-                                        1.0, maxElapsedMs);
-    m_interactiveVideoZoomLastTick = currentTick;
+    double elapsedMs = 8.0;
+    LARGE_INTEGER nowQpc;
+    if (m_interactiveVideoZoomQpcFreq.QuadPart > 0 && QueryPerformanceCounter(&nowQpc)) {
+        elapsedMs = (nowQpc.QuadPart - m_interactiveVideoZoomLastQpc.QuadPart) * 1000.0
+                  / static_cast<double>(m_interactiveVideoZoomQpcFreq.QuadPart);
+        elapsedMs = std::clamp(elapsedMs, 0.5, 50.0);
+        m_interactiveVideoZoomLastQpc = nowQpc;
+    }
 
-    // Frame-rate-independent exponential smoothing. 0.22 per 16 ms matches the
-    // reference viewer while avoiding jumps when the UI timer is delivered late.
-    const double interpolationFactor = 1.0 - std::pow(1.0 - referenceFrameFactor,
-                                                       elapsedMs / referenceFrameMs);
-    m_geometry.m_ZoomX += (m_dInteractiveVideoZoomTarget - m_geometry.m_ZoomX) * interpolationFactor;
-    m_geometry.m_ZoomY += (m_dInteractiveVideoZoomTarget - m_geometry.m_ZoomY) * interpolationFactor;
-    m_dInteractiveVideoLeft += (m_dInteractiveVideoLeftTarget - m_dInteractiveVideoLeft) * interpolationFactor;
-    m_dInteractiveVideoTop += (m_dInteractiveVideoTopTarget - m_dInteractiveVideoTop) * interpolationFactor;
+    constexpr double tauMs = 55.0;
+    const double alpha = 1.0 - std::exp(-elapsedMs / tauMs);
+    const double logCur = std::log(std::max(1.0, m_geometry.m_ZoomX));
+    const double logTarget = std::log(std::max(1.0, m_dInteractiveVideoZoomTarget));
+    double nextZoom = std::exp(logCur + (logTarget - logCur) * alpha);
 
-    const bool zoomDone = std::abs(m_dInteractiveVideoZoomTarget - m_geometry.m_ZoomX) < 0.001
-                       && std::abs(m_dInteractiveVideoZoomTarget - m_geometry.m_ZoomY) < 0.001;
-    const bool positionDone = std::abs(m_dInteractiveVideoLeftTarget - m_dInteractiveVideoLeft) < 0.1
-                           && std::abs(m_dInteractiveVideoTopTarget - m_dInteractiveVideoTop) < 0.1;
+    const double nextWidth = m_dInteractiveVideoBaseWidth * nextZoom;
+    const double nextHeight = m_dInteractiveVideoBaseHeight * nextZoom;
+
+    bool positionDone = true;
+    if (m_dInteractiveVideoZoomTarget <= 1.0) {
+        m_dInteractiveVideoLeft += (m_dInteractiveVideoLeftTarget - m_dInteractiveVideoLeft) * alpha;
+        m_dInteractiveVideoTop += (m_dInteractiveVideoTopTarget - m_dInteractiveVideoTop) * alpha;
+        ClampInteractiveVideoOrigin(nextWidth, nextHeight, m_dInteractiveVideoLeft, m_dInteractiveVideoTop);
+        positionDone = std::abs(m_dInteractiveVideoLeftTarget - m_dInteractiveVideoLeft) < 0.1
+                    && std::abs(m_dInteractiveVideoTopTarget - m_dInteractiveVideoTop) < 0.1;
+    } else {
+        double nextLeft = m_dInteractiveVideoZoomCursorX - m_dInteractiveVideoZoomAnchorX * nextWidth;
+        double nextTop = m_dInteractiveVideoZoomCursorY - m_dInteractiveVideoZoomAnchorY * nextHeight;
+        ClampInteractiveVideoOrigin(nextWidth, nextHeight, nextLeft, nextTop);
+        m_dInteractiveVideoLeft = nextLeft;
+        m_dInteractiveVideoTop = nextTop;
+    }
+
+    const bool zoomDone = std::abs(m_dInteractiveVideoZoomTarget - nextZoom) < 0.0005 * m_dInteractiveVideoZoomTarget;
     if (zoomDone && positionDone) {
-        m_geometry.m_ZoomX = m_geometry.m_ZoomY = m_dInteractiveVideoZoomTarget;
-        m_dInteractiveVideoLeft = m_dInteractiveVideoLeftTarget;
-        m_dInteractiveVideoTop = m_dInteractiveVideoTopTarget;
+        nextZoom = m_dInteractiveVideoZoomTarget;
+        const double finalWidth = m_dInteractiveVideoBaseWidth * nextZoom;
+        const double finalHeight = m_dInteractiveVideoBaseHeight * nextZoom;
+        if (m_dInteractiveVideoZoomTarget <= 1.0) {
+            m_dInteractiveVideoLeft = m_dInteractiveVideoLeftTarget;
+            m_dInteractiveVideoTop = m_dInteractiveVideoTopTarget;
+        } else {
+            m_dInteractiveVideoLeft = m_dInteractiveVideoZoomCursorX - m_dInteractiveVideoZoomAnchorX * finalWidth;
+            m_dInteractiveVideoTop = m_dInteractiveVideoZoomCursorY - m_dInteractiveVideoZoomAnchorY * finalHeight;
+        }
+        ClampInteractiveVideoOrigin(finalWidth, finalHeight, m_dInteractiveVideoLeft, m_dInteractiveVideoTop);
         StopInteractiveVideoZoomAnimation();
     }
 
+    m_geometry.m_ZoomX = m_geometry.m_ZoomY = nextZoom;
     const double width = m_dInteractiveVideoBaseWidth * m_geometry.m_ZoomX;
     const double height = m_dInteractiveVideoBaseHeight * m_geometry.m_ZoomY;
     ClampInteractiveVideoOrigin(width, height, m_dInteractiveVideoLeft, m_dInteractiveVideoTop);
@@ -10056,29 +10091,25 @@ bool CMainFrame::HandleInteractiveVideoZoom(CWnd& sourceWnd, const CPoint& scree
     }
 
     const bool animationWasActive = m_bInteractiveVideoZoomAnimating;
-    const double sourceZoom = animationWasActive ? m_dInteractiveVideoZoomTarget : std::max(m_geometry.m_ZoomX, m_geometry.m_ZoomY);
     const double currentWidth = m_dInteractiveVideoBaseWidth * m_geometry.m_ZoomX > 0.0
             ? m_dInteractiveVideoBaseWidth * m_geometry.m_ZoomX
             : m_interactiveVideoRect.Width();
     const double currentHeight = m_dInteractiveVideoBaseHeight * m_geometry.m_ZoomY > 0.0
             ? m_dInteractiveVideoBaseHeight * m_geometry.m_ZoomY
             : m_interactiveVideoRect.Height();
-    const double sourceWidth = animationWasActive
-            ? m_dInteractiveVideoBaseWidth * sourceZoom
-            : currentWidth;
-    const double sourceHeight = animationWasActive
-            ? m_dInteractiveVideoBaseHeight * sourceZoom
-            : currentHeight;
-    const double sourceLeft = animationWasActive ? m_dInteractiveVideoLeftTarget : m_interactiveVideoRect.left;
-    const double sourceTop = animationWasActive ? m_dInteractiveVideoTopTarget : m_interactiveVideoRect.top;
-    if (sourceWidth <= 0.0 || sourceHeight <= 0.0) {
+    if (currentWidth <= 0.0 || currentHeight <= 0.0) {
         return false;
     }
 
-    // While the wheel is moving, extend the existing destination instead of
-    // deriving the next anchor from an in-between frame. This prevents wobble.
-    const double anchorX = std::clamp((clientPoint.x - sourceLeft) / sourceWidth, 0.0, 1.0);
-    const double anchorY = std::clamp((clientPoint.y - sourceTop) / sourceHeight, 0.0, 1.0);
+    const double curLeft = animationWasActive ? m_dInteractiveVideoLeft : m_interactiveVideoRect.left;
+    const double curTop = animationWasActive ? m_dInteractiveVideoTop : m_interactiveVideoRect.top;
+    const double anchorX = std::clamp((clientPoint.x - curLeft) / currentWidth, 0.0, 1.0);
+    const double anchorY = std::clamp((clientPoint.y - curTop) / currentHeight, 0.0, 1.0);
+    m_dInteractiveVideoZoomAnchorX = anchorX;
+    m_dInteractiveVideoZoomAnchorY = anchorY;
+    m_dInteractiveVideoZoomCursorX = clientPoint.x;
+    m_dInteractiveVideoZoomCursorY = clientPoint.y;
+
     const double targetWidth = m_dInteractiveVideoBaseWidth * targetZoom;
     const double targetHeight = m_dInteractiveVideoBaseHeight * targetZoom;
     double targetLeft = clientPoint.x - anchorX * targetWidth;
@@ -10093,14 +10124,18 @@ bool CMainFrame::HandleInteractiveVideoZoom(CWnd& sourceWnd, const CPoint& scree
     if (!animationWasActive) {
         m_dInteractiveVideoLeft = m_interactiveVideoRect.left;
         m_dInteractiveVideoTop = m_interactiveVideoRect.top;
-        m_interactiveVideoZoomLastTick = GetTickCount64();
+        QueryPerformanceFrequency(&m_interactiveVideoZoomQpcFreq);
+        QueryPerformanceCounter(&m_interactiveVideoZoomLastQpc);
+        if (!m_bInteractiveZoomTimerPeriodActive) {
+            m_bInteractiveZoomTimerPeriodActive = (timeBeginPeriod(1) == TIMERR_NOERROR);
+        }
     }
     m_dInteractiveVideoZoomTarget = targetZoom;
     m_dInteractiveVideoLeftTarget = targetLeft;
     m_dInteractiveVideoTopTarget = targetTop;
     m_bInteractiveVideoZoomAnimating = true;
     if (!animationWasActive) {
-        SetTimer(TIMER_VIDEO_ZOOM_ANIMATION, 16, nullptr);
+        SetTimer(TIMER_VIDEO_ZOOM_ANIMATION, 8, nullptr);
     }
 
     CString osdMessage;
@@ -10150,7 +10185,10 @@ void CMainFrame::UpdateInteractiveVideoPan(CWnd& sourceWnd, const CSize& delta)
 
 void CMainFrame::EndInteractiveVideoPan()
 {
-    m_bInteractiveVideoPanning = false;
+    if (m_bInteractiveVideoPanning) {
+        m_bInteractiveVideoPanning = false;
+        MoveVideoWindow();
+    }
 }
 
 void CMainFrame::MoveVideoWindow(bool fShowStats/* = false*/, bool bSetStoppedVideoRect/* = false*/)
@@ -10185,7 +10223,8 @@ void CMainFrame::MoveVideoWindow(bool fShowStats/* = false*/, bool bSetStoppedVi
         int nCompensateForMenubar = m_bShowingFloatingMenubar && !IsD3DFullScreenMode() ? GetSystemMetrics(SM_CYMENU) : 0;
         windowRect.bottom += nCompensateForMenubar;
 
-        OAFilterState fs = UpdateCachedMediaState();
+        const bool bInteractive = m_bInSizeMove || m_bInteractiveVideoZoomAnimating || m_bInteractiveVideoPanning;
+        OAFilterState fs = bInteractive ? GetMediaState() : UpdateCachedMediaState();
         const bool bPositionVideo = fs == State_Running || fs == State_Paused || bSetStoppedVideoRect || m_fShockwaveGraph;
         // the renderer can report 0x0 for a loaded video, position it as if stopped rather than divide by it
         const CSize szVideo = bPositionVideo ? GetVideoSize() : CSize(0, 0);
@@ -10371,10 +10410,18 @@ void CMainFrame::MoveVideoWindow(bool fShowStats/* = false*/, bool bSetStoppedVi
         }
 
         if (fs != -1) {
-            if (m_graph.m_pCAP) {
+            if (m_graph.m_pCAP3) {
+                m_graph.m_pCAP3->SetPositionInteractive(windowRect, videoRect, bInteractive);
+                if (!bInteractive) {
+                    m_subs.UpdateSubtitleColorInfo();
+                    m_subs.UpdateSubtitleRenderingParameters();
+                }
+            } else if (m_graph.m_pCAP) {
                 m_graph.m_pCAP->SetPosition(windowRect, videoRect);
-                m_subs.UpdateSubtitleColorInfo();
-                m_subs.UpdateSubtitleRenderingParameters();
+                if (!bInteractive) {
+                    m_subs.UpdateSubtitleColorInfo();
+                    m_subs.UpdateSubtitleRenderingParameters();
+                }
             } else {
                 if (m_graph.m_pBV) {
                     m_graph.m_pBV->SetDefaultSourcePosition();
@@ -10391,7 +10438,7 @@ void CMainFrame::MoveVideoWindow(bool fShowStats/* = false*/, bool bSetStoppedVi
         }
 
         // the bitmap OSD is sized to the renderer's window, which can change without a WM_SIZE of the view
-        if (m_OSD.GetOSDType() == OSD_TYPE_BITMAP) {
+        if (!bInteractive && m_OSD.GetOSDType() == OSD_TYPE_BITMAP) {
             m_OSD.OnSize(SIZE_RESTORED, windowRect.Width(), windowRect.Height());
         }
     } else {

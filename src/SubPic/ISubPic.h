@@ -240,6 +240,7 @@ public ISubPicAllocatorPresenter2 {
 	STDMETHOD (AddPixelShader) (int target, LPCWSTR name, LPCSTR profile, LPCSTR sourceCode) PURE;
 	STDMETHOD_(bool, ResizeDevice) () PURE;
     STDMETHOD_(bool, ToggleStats) () PURE;
+    STDMETHOD_(void, SetPositionInteractive) (RECT w, RECT v, bool bDeferHeavy) PURE;
 };
 
 //

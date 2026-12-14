@@ -151,11 +151,12 @@ STDMETHODIMP_(SIZE) CSubPicAllocatorPresenterImpl::GetVideoSize(bool bCorrectAR)
     return videoSize;
 }
 
-STDMETHODIMP_(void) CSubPicAllocatorPresenterImpl::SetPosition(RECT w, RECT v)
+void CSubPicAllocatorPresenterImpl::UpdatePositionGeometry(RECT w, RECT v, bool bDeferHeavy,
+                                                           bool& bWindowPosChanged, bool& bVideoRectChanged)
 {
-    bool bWindowPosChanged = false;
+    bWindowPosChanged = false;
     bool bWindowSizeChanged = false;
-    bool bVideoRectChanged = false;
+    bVideoRectChanged = false;
     CRect windowRect;
     CRect videoRect;
     {
@@ -170,7 +171,7 @@ STDMETHODIMP_(void) CSubPicAllocatorPresenterImpl::SetPosition(RECT w, RECT v)
         videoRect = m_videoRect;
     }
 
-    if (m_pAllocator && (bWindowPosChanged || bWindowSizeChanged || bVideoRectChanged)) {
+    if (!bDeferHeavy && m_pAllocator && (bWindowPosChanged || bWindowSizeChanged || bVideoRectChanged)) {
         if (windowRect.Width() != m_curSubtitleTextureSize.cx || windowRect.Height() != m_curSubtitleTextureSize.cy) {
             int maxpixels = m_maxSubtitleTextureSize.cx * m_maxSubtitleTextureSize.cy;
             if (windowRect.Width() * windowRect.Height() <= maxpixels) {
@@ -202,6 +203,13 @@ STDMETHODIMP_(void) CSubPicAllocatorPresenterImpl::SetPosition(RECT w, RECT v)
             m_pSubPicQueue->Invalidate();
         }
     }
+}
+
+STDMETHODIMP_(void) CSubPicAllocatorPresenterImpl::SetPosition(RECT w, RECT v)
+{
+    bool bWindowPosChanged = false;
+    bool bVideoRectChanged = false;
+    UpdatePositionGeometry(w, v, false, bWindowPosChanged, bVideoRectChanged);
 
 	if (bWindowPosChanged || bVideoRectChanged || m_bOtherTransform) {
         Paint(false);

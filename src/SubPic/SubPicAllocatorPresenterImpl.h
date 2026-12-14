@@ -47,6 +47,7 @@ protected:
     CSize m_nativeVideoSize, m_aspectRatio;
     CRect m_videoRect, m_windowRect;
     mutable CCritSec m_csPosition;
+    void UpdatePositionGeometry(RECT w, RECT v, bool bDeferHeavy, bool& bWindowPosChanged, bool& bVideoRectChanged);
 	bool  m_bOtherTransform = false;
 
 	REFERENCE_TIME m_rtNow = 0;
@@ -143,6 +144,7 @@ public:
     STDMETHODIMP AddPixelShader(int target, LPCWSTR name, LPCSTR profile, LPCSTR sourceCode) { return E_NOTIMPL; }
     STDMETHODIMP_(bool) ResizeDevice() { return false; }
     STDMETHODIMP_(bool) ToggleStats() { return false; }
+    STDMETHODIMP_(void) SetPositionInteractive(RECT w, RECT v, bool bDeferHeavy) { SetPosition(w, v); }
 
     // ISubRenderOptions
 
