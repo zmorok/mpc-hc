@@ -174,6 +174,7 @@ static HRESULT(STDMETHODCALLTYPE* ReceiveCanBlockOrg)(IMemInputPinC* This) = nul
 static CCritSec g_nativeSampleLock;
 static bool g_retainNativeSamples = false;
 static bool g_evrMixerReady = false;
+static bool g_evrEndOfStream = false;
 static REFERENCE_TIME g_nativeSampleDeadline = -1;
 static UINT g_nativeRepaintIntervalMs = 0;
 static ULONGLONG g_lastNativeInputTick = 0;
@@ -227,6 +228,18 @@ void ResetEVRMixerReady()
 {
     CAutoLock lock(&g_nativeSampleLock);
     g_evrMixerReady = false;
+}
+
+bool IsEVREndOfStream()
+{
+    CAutoLock lock(&g_nativeSampleLock);
+    return g_evrEndOfStream;
+}
+
+void SetEVREndOfStream(bool eos)
+{
+    CAutoLock lock(&g_nativeSampleLock);
+    g_evrEndOfStream = eos;
 }
 
 void SetNativeSampleDeadline(REFERENCE_TIME time, UINT repaintIntervalMs)
@@ -462,6 +475,7 @@ void UnhookReceive()
 {
     g_retainNativeSamples = false;
     g_evrMixerReady = false;
+    g_evrEndOfStream = false;
     g_pNativeInputPin = nullptr;
     ClearNativeSamples();
     // Unhook previous VTables
@@ -528,6 +542,7 @@ bool HookReceive(IMemInputPinC* pMemInputPinC, bool retainNativeSamples)
         g_tSampleStart = 0;
         g_retainNativeSamples = retainNativeSamples;
         g_evrMixerReady = false;
+        g_evrEndOfStream = false;
         g_pNativeInputPin = pMemInputPinC;
         SetNativeSampleFlushing(false);
         if (ReceiveOrg == nullptr) {

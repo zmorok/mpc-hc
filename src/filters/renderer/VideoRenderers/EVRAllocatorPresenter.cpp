@@ -401,6 +401,7 @@ STDMETHODIMP CEVRAllocatorPresenter::OnClockStop(MFTIME hnsSystemTime)
     m_nRenderState = Stopped;
     if (m_bHookedReceive) {
         SetNativeSampleDeadline(-1);
+        SetEVREndOfStream(false);
     }
 
     m_ModeratedClockLast = -1;
@@ -635,12 +636,16 @@ STDMETHODIMP CEVRAllocatorPresenter::ProcessMessage(MFVP_MESSAGE_TYPE eMessage, 
             if (m_bHookedReceive) {
                 // Seeking to EOF may have no new frame to complete preroll.
                 MarkEVRMixerReady();
+                SetEVREndOfStream(true);
             }
             break;
 
         case MFVP_MESSAGE_ENDSTREAMING:             // The EVR switched from running or paused to stopped. The presenter should free resources
             m_nRenderState = Stopped;
             TRACE_EVR("EVR: MFVP_MESSAGE_ENDSTREAMING\n");
+            if (m_bHookedReceive) {
+                SetEVREndOfStream(false);
+            }
             break;
 
         case MFVP_MESSAGE_FLUSH:                    // The presenter should discard any pending samples

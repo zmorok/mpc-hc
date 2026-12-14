@@ -3388,9 +3388,28 @@ void CMainFrame::GraphEventComplete(bool fromGraphEvent /*= true*/)
             } else if (m_graph.m_pMS) {
                 REFERENCE_TIME rtDur = 0;
                 if ((m_graph.m_pMS->GetDuration(&rtDur) == S_OK) && (rtDur >= 1000000LL) || !IsImageFile(lastOpenFile)) { // repeating still image is pointless and can cause player UI to freeze
+                    const OAFilterState fsBeforeLoop = GetMediaState();
+                    bool stoppedForEos = false;
+                    const ULONGLONG serialBeforeStop = m_playbackStateSerial;
+                    if (NeedsEVRStopAfterEos()) {
+                        if (!MediaControlStop(true) || m_playbackStateSerial != serialBeforeStop + 1) {
+                            return;
+                        }
+                        stoppedForEos = true;
+                    }
                     REFERENCE_TIME rtPos = 0;
                     m_graph.m_pMS->SetPositions(&rtPos, AM_SEEKING_AbsolutePositioning, nullptr, AM_SEEKING_NoPositioning);
-                    if (GetMediaState() == State_Paused) {
+                    if (stoppedForEos) {
+                        if (m_playbackStateSerial != serialBeforeStop + 1) {
+                            return;
+                        }
+                        MoveVideoWindow(false, true);
+                        if (fsBeforeLoop == State_Paused) {
+                            SendMessage(WM_COMMAND, ID_PLAY_PLAY);
+                        } else {
+                            MediaControlRun(false, false);
+                        }
+                    } else if (GetMediaState() == State_Paused) {
                         SendMessage(WM_COMMAND, ID_PLAY_PLAY);
                     }
                 }
@@ -3466,6 +3485,7 @@ LRESULT CMainFrame::OnGraphNotify(WPARAM wParam, LPARAM lParam)
                 }
                 break;
             case EC_COMPLETE:
+                m_bGraphReachedEos = true;
                 UpdateCachedMediaState();
                 GraphEventComplete();
                 break;
@@ -9240,6 +9260,7 @@ bool CMainFrame::MediaControlStop(bool waitforcompletion)
                 m_CachedFilterState = State_Stopped;
             }
         }
+        m_bGraphReachedEos = false;
         m_api.MediaTransportControlUpdateState(State_Stopped);
         return true;
     }
@@ -12747,6 +12768,8 @@ bool CMainFrame::OpenMediaPrivate(std::unique_ptr<OpenMediaData> pOMD)
     m_disc.m_fValidDVDOpen = false;
     m_geometry.m_iDefRotation = 0;
     m_replayGain = ReplayGainInfo();
+    m_bGraphReachedEos = false;
+    SetEVREndOfStream(false);
 
     OpenFileData* pFileData = dynamic_cast<OpenFileData*>(pOMD.get());
     OpenDVDData* pDVDData = dynamic_cast<OpenDVDData*>(pOMD.get());
@@ -13165,6 +13188,7 @@ void CMainFrame::CloseMediaPrivate()
 
     m_fLiveWM = false;
     m_fEndOfStream = false;
+    m_bGraphReachedEos = false;
     m_bBuffering = false;
     m_rtDurationOverride = -1;
     m_bUsingDXVA = false;
@@ -14554,7 +14578,7 @@ void CMainFrame::DoSeekTo(REFERENCE_TIME rtPos, bool bShowOSD /*= true*/)
 {
     PlayerTimingScope timing(_T("DoSeekTo"));
     CDeferredActionScope actionScope(*this);
-    const ULONGLONG serial = ++m_playbackStateSerial;
+    ULONGLONG serial = ++m_playbackStateSerial;
     //TRACE(_T("DoSeekTo: %lu\n"), rtPos);
 
     if (m_graph.m_pMS.p == nullptr) {
@@ -14614,7 +14638,15 @@ void CMainFrame::DoSeekTo(REFERENCE_TIME rtPos, bool bShowOSD /*= true*/)
     }
 
     if (GetPlaybackMode() == PM_FILE) {
-        if (fs == State_Running && !m_fAudioOnly
+        bool stoppedForEos = false;
+        if (NeedsEVRStopAfterEos()) {
+            const ULONGLONG serialBeforeStop = serial;
+            if (!MediaControlStop(true) || m_playbackStateSerial != serialBeforeStop + 1) {
+                return;
+            }
+            serial = m_playbackStateSerial;
+            stoppedForEos = true;
+        } else if (fs == State_Running && !m_fAudioOnly
                 && AfxGetAppSettings().iDSVideoRendererType == VIDRNDT_DS_EVR_CUSTOM) {
             // Keep the user's running intent, but let decode preroll complete
             // before restarting the graph clock. Poll without blocking the UI.
@@ -14642,6 +14674,39 @@ void CMainFrame::DoSeekTo(REFERENCE_TIME rtPos, bool bShowOSD /*= true*/)
             return;
         }
         UpdateChapterInInfoBar();
+        if (stoppedForEos) {
+            MoveVideoWindow(false, true);
+            if (fs == State_Running) {
+                if (!m_fAudioOnly && AfxGetAppSettings().iDSVideoRendererType == VIDRNDT_DS_EVR_CUSTOM) {
+                    m_bResumeAfterSeek = true;
+                    m_seekResumeStarted = GetTickCount64();
+                    const HRESULT hr = m_graph.m_pMC->Pause();
+                    if (serial != m_playbackStateSerial) {
+                        return;
+                    }
+                    if (FAILED(hr)) {
+                        m_bResumeAfterSeek = false;
+                        MediaControlRun(false, false);
+                        if (serial + 1 != m_playbackStateSerial) {
+                            return;
+                        }
+                        serial = m_playbackStateSerial;
+                    }
+                } else {
+                    const ULONGLONG serialBeforeRun = serial;
+                    if (!MediaControlRun(false, true) || m_playbackStateSerial != serialBeforeRun + 1) {
+                        return;
+                    }
+                    serial = m_playbackStateSerial;
+                }
+            } else if (fs == State_Paused) {
+                const ULONGLONG serialBeforePause = serial;
+                if (!MediaControlPause(true) || m_playbackStateSerial != serialBeforePause + 1) {
+                    return;
+                }
+                serial = m_playbackStateSerial;
+            }
+        }
         if (m_bResumeAfterSeek) {
             SetTimer(TIMER_SEEKRESUME, 10, nullptr);
         }
@@ -14692,6 +14757,18 @@ void CMainFrame::DoSeekTo(REFERENCE_TIME rtPos, bool bShowOSD /*= true*/)
     }
 
     m_api.SendCurrentPositionToApi(true);
+}
+
+bool CMainFrame::NeedsEVRStopAfterEos() const
+{
+    if (GetPlaybackMode() != PM_FILE || m_fAudioOnly) {
+        return false;
+    }
+    const int vr = AfxGetAppSettings().iDSVideoRendererType;
+    if (vr != VIDRNDT_DS_EVR && vr != VIDRNDT_DS_EVR_CUSTOM && vr != VIDRNDT_DS_SYNC) {
+        return false;
+    }
+    return m_bGraphReachedEos || IsEVREndOfStream();
 }
 
 void CMainFrame::ResetChapterBag()

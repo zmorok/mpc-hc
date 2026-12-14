@@ -326,6 +326,7 @@ private:
     int m_nVolumeBeforeFrameStepping;
 
     bool m_fEndOfStream;
+    bool m_bGraphReachedEos = false;
     ULONGLONG m_dwLastPause;
 
     CString m_reloadFilename;
@@ -857,6 +858,7 @@ public:
     ULONGLONG m_seekResumeStarted = 0;
     ULONGLONG m_playbackStateSerial = 0;
     bool IsSeekResumePending() const { return m_bResumeAfterSeek; }
+    bool NeedsEVRStopAfterEos() const;
     ULONGLONG lastSeekStart;
     ULONGLONG lastSeekFinish;
     void SetPlayingRate(double rate);

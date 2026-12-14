@@ -78,6 +78,8 @@ extern bool HasNativeSamples();
 extern bool IsEVRMixerReady();
 extern void MarkEVRMixerReady();
 extern void ResetEVRMixerReady();
+extern bool IsEVREndOfStream();
+extern void SetEVREndOfStream(bool eos);
 extern void SetNativeSampleDeadline(REFERENCE_TIME time, UINT repaintIntervalMs = 0);
 extern void WakeNativeSampleReceivers();
 extern bool MarkNativeSamplesProcessed(REFERENCE_TIME sampleTime, UINT64 readId);
