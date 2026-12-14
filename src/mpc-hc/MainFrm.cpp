@@ -1641,14 +1641,6 @@ void CMainFrame::ToggleFullscreenWithVideoFrame(UINT nVideoFrameID)
         ApplyVideoFrameMode(nVideoFrameID, false);
         ToggleFullscreen(true, false);
     } else {
-        const UINT curModeID = ID_VIEW_VF_HALF + AfxGetAppSettings().iDefaultVideoSize;
-        if (nVideoFrameID != curModeID) {
-            m_nFullscreenVideoFrameID = nVideoFrameID;
-            m_bFullscreenVideoFrameOverride = true;
-            ApplyVideoFrameMode(nVideoFrameID, true);
-            return;
-        }
-
         // Restore "Fit frame" mode and the original window position.
         m_bFullscreenVideoFrameOverride = false;
         ApplyVideoFrameMode(ID_VIEW_VF_FROMINSIDE, false);
