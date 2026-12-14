@@ -1572,7 +1572,7 @@ BOOL CMainFrame::PreTranslateMessage(MSG* pMsg)
 
     // for compatibility with KatMouse and the like
     if (pMsg->message == WM_MOUSEWHEEL && pMsg->hwnd == m_hWnd) {
-        pMsg->hwnd = m_wndView.m_hWnd;
+        pMsg->hwnd = (m_pVideoWnd && ::IsWindow(m_pVideoWnd->m_hWnd)) ? m_pVideoWnd->m_hWnd : m_wndView.m_hWnd;
         return FALSE;
     }
 
@@ -9889,14 +9889,22 @@ void CMainFrame::AutoChangeMonitorMode()
 
 bool CMainFrame::CanUseInteractiveVideoTransform(const CWnd& sourceWnd)
 {
-    if (!m_bInteractiveVideoTransformReady || !m_pVideoWnd || sourceWnd.m_hWnd != m_pVideoWnd->m_hWnd
+    if (!m_pVideoWnd || sourceWnd.m_hWnd != m_pVideoWnd->m_hWnd
             || GetLoadState() != MLS::LOADED || m_fAudioOnly
+            || m_fShockwaveGraph
             || AfxGetAppSettings().iDSVideoRendererType == VIDRNDT_DS_EVR) {
         return false;
     }
 
     const OAFilterState state = GetMediaState();
-    return state == State_Running || state == State_Paused;
+    if (state != State_Running && state != State_Paused) {
+        return false;
+    }
+
+    if (!m_bInteractiveVideoTransformReady) {
+        MoveVideoWindow();
+    }
+    return m_bInteractiveVideoTransformReady;
 }
 
 bool CMainFrame::IsPointOnInteractiveVideo(const CPoint& clientPoint) const
@@ -10072,9 +10080,16 @@ bool CMainFrame::HandleInteractiveVideoZoom(CWnd& sourceWnd, const CPoint& scree
 
     CPoint clientPoint(screenPoint);
     sourceWnd.ScreenToClient(&clientPoint);
-    if (!IsPointOnInteractiveVideo(clientPoint)) {
+    if (!m_interactiveVideoViewportRect.PtInRect(clientPoint)) {
         return false;
     }
+    CRect visibleVideoRect;
+    visibleVideoRect.IntersectRect(&m_interactiveVideoViewportRect, &m_interactiveVideoRect);
+    if (visibleVideoRect.IsRectEmpty()) {
+        return false;
+    }
+    clientPoint.x = std::clamp(clientPoint.x, visibleVideoRect.left, visibleVideoRect.right);
+    clientPoint.y = std::clamp(clientPoint.y, visibleVideoRect.top, visibleVideoRect.bottom);
 
     constexpr double minZoom = 1.0;
     constexpr double maxZoom = 10.0;
@@ -10332,7 +10347,7 @@ void CMainFrame::MoveVideoWindow(bool fShowStats/* = false*/, bool bSetStoppedVi
             ASSERT(videoRect.Width()  == lround(dScaledVRWidth));
             ASSERT(videoRect.Height() == lround(dScaledVRHeight));
 
-            if ((fs == State_Running || fs == State_Paused) && m_pVideoWnd) {
+            if ((fs == State_Running || fs == State_Paused || bSetStoppedVideoRect) && !m_fShockwaveGraph && m_pVideoWnd) {
                 const bool geometryChanged = m_interactiveVideoViewportRect != windowRect
                     || std::abs(m_dInteractiveVideoBaseWidth - dVRWidth) > 0.5
                     || std::abs(m_dInteractiveVideoBaseHeight - dVRHeight) > 0.5;

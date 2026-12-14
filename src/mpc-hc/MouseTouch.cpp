@@ -562,7 +562,8 @@ bool CMouse::InternalOnXButtonDblClk(UINT nFlags, UINT nButton, const CPoint& po
 BOOL CMouse::InternalOnMouseWheel(UINT nFlags, short zDelta, const CPoint& point)
 {
     m_bWaitingRButtonUp = false;
-    if ((nFlags & MK_CONTROL) && m_pMainFrame->HandleInteractiveVideoZoom(GetWnd(), point, zDelta)) {
+    const bool bCtrl = ((nFlags & MK_CONTROL) != 0) || (::GetKeyState(VK_CONTROL) < 0);
+    if (bCtrl && m_pMainFrame->HandleInteractiveVideoZoom(GetWnd(), point, zDelta)) {
         if (m_bVideoPan) {
             m_bVideoPan = false;
             m_bVideoPanMoved = false;
