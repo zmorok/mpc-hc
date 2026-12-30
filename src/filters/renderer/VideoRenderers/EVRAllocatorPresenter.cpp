@@ -2864,7 +2864,7 @@ void CEVRAllocatorPresenter::OnResetDevice()
     m_pD3DManager->ResetDevice(m_pD3DDev, m_nResetToken);
 
     // Not necessary, but Microsoft documentation say Presenter should send this message...
-    if (m_pSink) {
+    if (m_pSink && !m_bIsPreview) {
         m_pSink->Notify(EC_DISPLAY_CHANGED, 0, 0);
     }
 }

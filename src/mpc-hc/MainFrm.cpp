@@ -232,6 +232,7 @@ BEGIN_MESSAGE_MAP(CMainFrame, CFrameWnd)
 
     ON_MESSAGE(WM_GRAPHNOTIFY, OnGraphNotify)
     ON_MESSAGE(WM_RESET_DEVICE, OnResetDevice)
+    ON_MESSAGE(WM_RESET_DEVICE_PREVIEW, OnResetDevicePreview)
     ON_MESSAGE(WM_REARRANGERENDERLESS, OnRepaintRenderLess)
 
     ON_MESSAGE(WM_MPC_STANDBY, OnDoStandby)
@@ -3921,6 +3922,28 @@ LRESULT CMainFrame::OnResetDevice(WPARAM wParam, LPARAM lParam)
 
     if (m_OSD.CanShowMessage()) {
         m_OSD.HideMessage(false);
+    }
+
+    return S_OK;
+}
+
+LRESULT CMainFrame::OnResetDevicePreview(WPARAM wParam, LPARAM lParam)
+{
+    if (!IsStateLoaded()) {
+        return S_OK;
+    }
+
+    PreviewWindowHide();
+
+    if (m_bOpenedThroughThread && m_pGraphThread && m_pGraphThread->m_hThread) {
+        CAMMsgEvent e;
+        if (m_pGraphThread->PostThreadMessage(CGraphThread::TM_RESET_PREVIEW, (WPARAM)0, (LPARAM)&e)) {
+            e.WaitMsg();
+        } else {
+            ResetDevicePreview();
+        }
+    } else {
+        ResetDevicePreview();
     }
 
     return S_OK;
@@ -12812,15 +12835,16 @@ bool MatchSubtrackWithISOLang(CString& tname, const ISOLangT<CString>& l)
 bool CMainFrame::OpenMediaPrivate(std::unique_ptr<OpenMediaData> pOMD)
 {
     PlayerTimingScope timing(_T("OpenMediaPrivate"));
-    ASSERT(GetLoadState() == MLS::LOADING);
     auto& s = AfxGetAppSettings();
-
     if (USE_LOGGER(s)) {
         PLAYER_LOG(_T("CMainFrame::OpenMediaPrivate (thread %lu)"), GetCurrentThreadId());
         FLUSH_LOGGER();
     }
 
-    if (m_graph.m_pGB || m_ActiveGraphNotifyEvCode == EC_PAUSED || GetLoadState() != MLS::LOADING || m_OnClose_called || m_OnClose_queued) {
+    ASSERT(m_bOpenMediaActive);
+
+    MLS ls = GetLoadState();
+    if (m_graph.m_pGB || m_ActiveGraphNotifyEvCode == EC_PAUSED || ls != MLS::LOADING && ls != MLS::ABORTING) {
         ASSERT(false);
         #if !defined(_DEBUG) && USE_DRDUMP_CRASH_REPORTER
         if (CrashReporter::IsEnabled()) {
@@ -12829,6 +12853,10 @@ bool CMainFrame::OpenMediaPrivate(std::unique_ptr<OpenMediaData> pOMD)
         #endif
         m_bOpenMediaActive = false;
         m_closingmsg = L"Aborted due to unexpected state";
+        return false;
+    }
+    if (m_OnClose_called || m_OnClose_queued || ls == MLS::ABORTING) {
+        m_bOpenMediaActive = false;
         return false;
     }
 
@@ -15275,14 +15303,26 @@ bool CMainFrame::ResetDevice()
         FLUSH_LOGGER();
     }
     CrashReporter::LogEvent(CrashEvent::ResetDevice, 0);
-    if (m_previewGraph.m_pCAP2) {
-        m_previewGraph.m_pCAP2->ResetDevice();
-    }
     bool ok = true;
     if (m_graph.m_pCAP) {
         ok = m_graph.m_pCAP->ResetDevice();
     }
     CrashReporter::LogEvent(CrashEvent::ResetDevice, ok ? 1 : -1);
+    return ok;
+}
+
+
+bool CMainFrame::ResetDevicePreview()
+{
+    if (USE_LOGGER(AfxGetAppSettings())) {
+        PLAYER_LOG(_T("CMainFrame::ResetDevicePreview"));
+        FLUSH_LOGGER();
+    }
+    CrashReporter::LogEvent(CrashEvent::ResetDevicePV);
+    bool ok = true;
+    if (m_previewGraph.m_pCAP2) {
+        ok = m_previewGraph.m_pCAP2->ResetDevice();
+    }
     return ok;
 }
 
@@ -15521,43 +15561,54 @@ void CMainFrame::CloseMediaInternal(bool bNextIsQueued/* = false*/, bool bPendin
         // close the pin connection error or RAR entry selector dialog
         CloseOpeningModalDialog();
 
-        // abort current graph task
-        if (m_graph.m_pGB) {
-            if (!m_graph.m_pAMOP) {
-                m_graph.m_pAMOP = m_graph.m_pGB;
-                if (!m_graph.m_pAMOP) {
-                    BeginEnumFilters(m_graph.m_pGB, pEF, pBF)
-                        if (m_graph.m_pAMOP = pBF) {
-                            break;
-                        }
-                    EndEnumFilters;
-                }
-            }
-            if (m_graph.m_pAMOP) {
-                m_graph.m_pAMOP->AbortOperation();
-            }
-            m_graph.m_pGB->Abort(); // TODO: lock on graph objects somehow, this is not thread safe
-        }
-        if (m_previewGraph.m_pGB) {
-            m_previewGraph.m_pGB->Abort();
-        }
+        bool no_gb_before_abort = !m_graph.m_pGB;
 
-        if (m_bOpenedThroughThread && m_pGraphThread && m_pGraphThread->m_hThread) {
-            BeginWaitCursor();
-            DWORD dwWait;
-            HANDLE handle = m_evOpenPrivateFinished;
-            ULONGLONG waitdur = 6000ULL;
-            if (app_closing) {
-                waitdur += 12000ULL;
+        if (!m_bOpenMediaActive && no_gb_before_abort) {
+            if (USE_LOGGER(s)) {
+                PLAYER_LOG(_T("CMainFrame::CloseMedia - Aborted before graph creation was started"));
+                FLUSH_LOGGER();
             }
-            ULONGLONG tckill = GetTickCount64() + waitdur;
-            bool killprocess = true;
-            bool processmsg = true;
-            bool extendedwait = false;
-            bool file_checked = false;
-            while (processmsg) {
-                dwWait = MsgWaitForMultipleObjects(1, &handle, FALSE, (DWORD)std::min(waitdur, 1500ULL), QS_POSTMESSAGE | QS_SENDMESSAGE);
-                switch (dwWait) {
+        } else {
+            // abort current graph task
+            if (m_graph.m_pGB) {
+                if (!m_graph.m_pAMOP) {
+                    m_graph.m_pAMOP = m_graph.m_pGB;
+                    if (!m_graph.m_pAMOP) {
+                        BeginEnumFilters(m_graph.m_pGB, pEF, pBF)
+                            if (m_graph.m_pAMOP = pBF) {
+                                break;
+                            }
+                        EndEnumFilters;
+                    }
+                }
+                if (m_graph.m_pAMOP) {
+                    m_graph.m_pAMOP->AbortOperation();
+                }
+                m_graph.m_pGB->Abort(); // TODO: lock on graph objects somehow, this is not thread safe
+            }
+            if (m_previewGraph.m_pGB) {
+                m_previewGraph.m_pGB->Abort();
+            }
+
+            if (m_bOpenedThroughThread && m_pGraphThread && m_pGraphThread->m_hThread) {
+                BeginWaitCursor();
+                DWORD dwWait;
+                HANDLE handle = m_evOpenPrivateFinished;
+                ULONGLONG waitdur = 6000ULL;
+                if (app_closing) {
+                    waitdur += 12000ULL;
+                }
+                if (no_gb_before_abort) {
+                    waitdur = 2000ULL;
+                }
+                ULONGLONG tckill = GetTickCount64() + waitdur;
+                bool killprocess = true;
+                bool processmsg = true;
+                bool extendedwait = false;
+                bool file_checked = false;
+                while (processmsg) {
+                    dwWait = MsgWaitForMultipleObjects(1, &handle, FALSE, (DWORD)std::min(waitdur, 1500ULL), QS_POSTMESSAGE | QS_SENDMESSAGE);
+                    switch (dwWait) {
                     case WAIT_OBJECT_0:
                         TRACE(_T("Graph abort successful\n"));
                         killprocess = false; // event has been signalled
@@ -15573,8 +15624,8 @@ void CMainFrame::CloseMediaInternal(bool bNextIsQueued/* = false*/, bool bPendin
                             } else if (msg.message == WM_OSD_HIDE) {
                                 DispatchMessage(&msg);
                             } else if (msg.message == WM_SAVESETTINGS) {
-                                 // postpone
-                                 postponedmsg.push_back(msg);
+                                // postpone
+                                postponedmsg.push_back(msg);
                             }
                         }
                         break;
@@ -15583,80 +15634,85 @@ void CMainFrame::CloseMediaInternal(bool bNextIsQueued/* = false*/, bool bPendin
                     default: // unexpected failure
                         processmsg = false;
                         break;
-                }
-                if (processmsg) {
-                    ASSERT(m_graph.m_pGB || m_previewGraph.m_pGB);
-                    ULONGLONG cur = GetTickCount64();
-                    if (tckill > cur) {
-                        waitdur = tckill - cur;
-                    } else {
-                        if (!file_checked) {
-                            file_checked = true;
-                            if (!lastOpenFile.IsEmpty() && !PathUtils::IsURL(lastOpenFile)) {
-                                // check file existance, this should spin up hdd
-                                ULONGLONG tc1 = GetTickCount64();
-                                CLongPath path = CLongPath(lastOpenFile);
-                                bool exists = path.FileExists();
-                                ULONGLONG tc2 = GetTickCount64();
-                                if (tc2 - tc1 >= 500) {
-                                    // delay is likely caused by pending IO
-                                    if (!app_closing) {
-                                        m_closingmsg = L"File close delay is caused by harddrive resuming from sleep mode";
-                                        m_wndStatusBar.SetStatusMessage(m_closingmsg);
-                                        if (USE_LOGGER(s)) {
-                                            PLAYER_LOG(_T("CMainFrame::CloseMedia - File close delay is caused by harddrive resuming from sleep mode"));
+                    }
+                    if (processmsg) {
+                        if (no_gb_before_abort && !m_bOpenMediaActive && !m_graph.m_pGB) {
+                            killprocess = false;
+                            processmsg = false;
+                            continue;
+                        }
+                        ULONGLONG cur = GetTickCount64();
+                        if (tckill > cur) {
+                            waitdur = tckill - cur;
+                        } else {
+                            if (!file_checked) {
+                                file_checked = true;
+                                if (!lastOpenFile.IsEmpty() && !PathUtils::IsURL(lastOpenFile)) {
+                                    // check file existance, this should spin up hdd
+                                    ULONGLONG tc1 = GetTickCount64();
+                                    CLongPath path = CLongPath(lastOpenFile);
+                                    bool exists = path.FileExists();
+                                    ULONGLONG tc2 = GetTickCount64();
+                                    if (tc2 - tc1 >= 500) {
+                                        // delay is likely caused by pending IO
+                                        if (!app_closing) {
+                                            m_closingmsg = L"File close delay is caused by harddrive resuming from sleep mode";
+                                            m_wndStatusBar.SetStatusMessage(m_closingmsg);
+                                            if (USE_LOGGER(s)) {
+                                                PLAYER_LOG(_T("CMainFrame::CloseMedia - File close delay is caused by harddrive resuming from sleep mode"));
+                                            }
                                         }
                                     }
-                                }
-                                if (exists) {
-                                    waitdur = 500ULL;
-                                    tckill = GetTickCount64() + waitdur;
-                                    continue;
+                                    if (exists) {
+                                        waitdur = 500ULL;
+                                        tckill = GetTickCount64() + waitdur;
+                                        continue;
+                                    }
                                 }
                             }
-                        }
 
-                        if (extendedwait || m_fFullScreen || s.hMasterWnd || hibernating || app_closing || m_OnClose_queued) {
-                            processmsg = false;
-                            #if !defined(_DEBUG) && USE_DRDUMP_CRASH_REPORTER && (MPC_VERSION_REV > 10)
-                            if (extendedwait && CrashReporter::IsEnabled()) {
-                                if (IDYES == AfxMessageBox(L"It looks like the filter graph might be deadlocked.\n\nClick YES to submit a crash report.\nClick NO to terminate the player process.\n\nIf you can reproduce this problem with a specific file, then please share details with the developers.", MB_ICONEXCLAMATION | MB_YESNO, 0)) {
-                                    throw 0xdead;
-                                }
-                            }
-                            #endif
-                        } else {
-                            CString timeoutmsg;
-                            if (s.iDSVideoRendererType == VIDRNDT_DS_MADVR) {
-                                timeoutmsg = L"Timeout while aborting filter graph creation.\n\nIf files load slowly with MadVR, you should change dithering in Madvr settings (Error Diffusion is broken on AMD GPU).\n\nClick YES to terminate player process. Click NO to wait longer (up to 15 seconds).";
-                            } else {
-                                timeoutmsg = L"Timeout while aborting filter graph creation.\n\nClick YES to terminate player process. Click NO to wait longer (up to 15 seconds).\n\nIf you can reproduce this problem with a specific file, then please share details with the developers.";
-                            }
-                            if (USE_LOGGER(s)) {
-                                PLAYER_LOG(_T("CMainFrame::CloseMedia - Timeout when aborting filter graph creation"));
-                            }
-                            if (IDYES == AfxMessageBox(timeoutmsg, MB_ICONEXCLAMATION | MB_YESNO, 0)) {
+                            if (extendedwait || m_fFullScreen || s.hMasterWnd || hibernating || app_closing || m_OnClose_queued) {
                                 processmsg = false;
+#if !defined(_DEBUG) && USE_DRDUMP_CRASH_REPORTER && (MPC_VERSION_REV > 10)
+                                if (extendedwait && CrashReporter::IsEnabled()) {
+                                    if (IDYES == AfxMessageBox(L"It looks like the filter graph might be deadlocked.\n\nClick YES to submit a crash report.\nClick NO to terminate the player process.\n\nIf you can reproduce this problem with a specific file, then please share details with the developers.", MB_ICONEXCLAMATION | MB_YESNO, 0)) {
+                                        throw 0xdead;
+                                    }
+                                }
+#endif
                             } else {
-                                extendedwait = true;
-                                waitdur = 15000ULL;
-                                tckill = GetTickCount64() + waitdur;
+                                CString timeoutmsg;
+                                if (s.iDSVideoRendererType == VIDRNDT_DS_MADVR) {
+                                    timeoutmsg = L"Timeout while aborting filter graph creation.\n\nIf files load slowly with MadVR, you should change dithering in Madvr settings (Error Diffusion is broken on AMD GPU).\n\nClick YES to terminate player process. Click NO to wait longer (up to 15 seconds).";
+                                } else {
+                                    timeoutmsg = L"Timeout while aborting filter graph creation.\n\nClick YES to terminate player process. Click NO to wait longer (up to 15 seconds).\n\nIf you can reproduce this problem with a specific file, then please share details with the developers.";
+                                }
+                                if (USE_LOGGER(s)) {
+                                    PLAYER_LOG(_T("CMainFrame::CloseMedia - Timeout when aborting filter graph creation"));
+                                }
+                                if (IDYES == AfxMessageBox(timeoutmsg, MB_ICONEXCLAMATION | MB_YESNO, 0)) {
+                                    processmsg = false;
+                                } else {
+                                    extendedwait = true;
+                                    waitdur = 15000ULL;
+                                    tckill = GetTickCount64() + waitdur;
+                                }
                             }
                         }
                     }
                 }
-            }
-            if (killprocess)
-            {
+                if (killprocess)
+                {
+                    // Aborting graph failed
+                    TRACE(_T("Failed to abort graph creation.\n"));
+                    ForceCloseProcess();
+                }
+                EndWaitCursor();
+            } else {
                 // Aborting graph failed
                 TRACE(_T("Failed to abort graph creation.\n"));
                 ForceCloseProcess();
             }
-            EndWaitCursor();
-        } else {
-            // Aborting graph failed
-            TRACE(_T("Failed to abort graph creation.\n"));
-            ForceCloseProcess();
         }
 
         // purge possible queued OnFilePostOpenmedia()
@@ -16557,6 +16613,7 @@ UINT CMainFrame::OnPowerBroadcast(UINT nPowerEvent, LPARAM nEventData)
         case PBT_APMSUSPEND:            // System is suspending operation.
         case PBT_APMSTANDBY: {
             TRACE(_T("OnPowerBroadcast - suspending\n"));
+            CrashReporter::LogEvent(CrashEvent::Suspend);
             bWasPausedBeforeSuspention = FALSE;   
 
             // API docs says that event must be handled (within 2 sec) before returning from this message handler
